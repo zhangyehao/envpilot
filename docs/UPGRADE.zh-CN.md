@@ -18,6 +18,8 @@ envpilot config validate
 
 从 0.5.1 平台包自更新后，旧程序先把实际升级结果写入历史。首次用新版读取配置时会自动补齐 YAML 字段。可运行 `envpilot config validate` 完成补齐，再用 `envpilot updates history --component envpilot` 核对升级前后版本。
 
+如果 **0.5.1 平台包**使用 Gitee 更新源时收到 `403 Rate Limit Exceeded`，旧客户端查询版本所用的匿名 API 已对当前出口限流。可按下方“改用平台包升级”选择 Gitee 下载地址，直接校验并安装 0.6.0，再用原配置登记入口。0.6.0 在该 API 受限时会尝试从公开发行页查询版本。
+
 ## 0.5.0 的完整主配置
 
 `init` 将所有可配置字段和说明写入主 YAML。`self-update`（Git 或平台包）调用新版入口时会给已有文件补缺，并在写入前保存快照。手动拉取源码后执行 `envpilot apply-shell` 也会补齐。要单独预览和应用：
