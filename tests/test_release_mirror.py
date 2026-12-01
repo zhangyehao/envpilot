@@ -87,6 +87,59 @@ class MirrorTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "mismatch"):
                 mirror.public_bytes("https://example.invalid", dict(self.good, digest="sha256:" + "a" * 64))
 
+    def test_slow_upload_timeout_and_transport_diagnostics(self):
+        self.assertGreaterEqual(mirror.upload_timeout(12 * mirror.MIB), 500)
+        self.assertGreater(mirror.upload_timeout(50 * mirror.MIB), mirror.upload_timeout(12 * mirror.MIB))
+        self.assertLessEqual(mirror.upload_timeout(10**12), 2400)
+        self.assertEqual(str(mirror.UploadTransportError("sending upload", TimeoutError("secret value"))),
+                         "sending upload: timeout")
+        self.assertEqual(str(mirror.UploadTransportError("connecting", ConnectionRefusedError("secret value"))),
+                         "connecting: ConnectionRefusedError")
+
+    def test_lost_upload_response_recovers_and_never_reposts_a_listed_file(self):
+        path = Path(self.good["name"])
+        expected_url = mirror.attachment_url(mirror.MIRROR, self.target, path.name)
+        for mismatch in ("none", "size", "digest"):
+            remote = dict(self.good, size=self.good["size"] + int(mismatch == "size"))
+            verify_error = ValueError("SHA-256 mismatch") if mismatch == "digest" else None
+            with self.subTest(mismatch=mismatch), patch.object(mirror, "mutation", side_effect=mirror.UploadFailure("timeout")) as post, \
+                 patch.object(mirror, "pages", return_value=[remote]) as inventory, patch.object(mirror.time, "sleep"), \
+                 patch.object(mirror, "public_bytes", side_effect=verify_error) as check:
+                if mismatch == "none":
+                    mirror.upload_asset(self.target, 12, path, self.good)
+                else:
+                    with self.assertRaises(ValueError):
+                        mirror.upload_asset(self.target, 12, path, self.good)
+                post.assert_called_once_with("POST", "releases/12/attach_files", upload=path)
+                inventory.assert_called_once_with("releases/12/attach_files")
+                if mismatch != "size":
+                    check.assert_called_once_with(expected_url, self.good)
+
+    def test_mutation_is_retried_only_after_a_successful_absent_inventory(self):
+        events = []
+        def post(method, path, *, upload):
+            events.append(method)
+            if events.count("POST") == 1:
+                raise mirror.UploadFailure("timeout")
+        def listing(path):
+            events.append("GET")
+            return []
+        with patch.object(mirror, "mutation", side_effect=post), patch.object(mirror, "pages", side_effect=listing), \
+             patch.object(mirror.time, "sleep"):
+            mirror.upload_asset(self.target, 12, Path(self.good["name"]), self.good)
+            self.assertEqual(events, ["POST", "GET", "POST"])
+        for fault, inventory, attempts, outcome in (
+                (mirror.UploadFailure("repeated"), [], 3, mirror.UploadFailure),
+                (mirror.UploadFailure("invalid scope", False), [], 1, mirror.UploadFailure),
+                (mirror.QuotaFull("no space"), [], 1, mirror.QuotaFull),
+                (mirror.UploadFailure("lost response"), OSError("listing unavailable"), 1, OSError)):
+            with self.subTest(fault=fault, inventory=inventory), patch.object(mirror, "mutation", side_effect=fault) as post_call, \
+                 patch.object(mirror, "pages", side_effect=inventory if isinstance(inventory, Exception) else None, return_value=[]), \
+                 patch.object(mirror.time, "sleep"):
+                with self.assertRaises(outcome):
+                    mirror.upload_asset(self.target, 12, Path(self.good["name"]), self.good)
+                self.assertEqual(post_call.call_count, attempts)
+
     def test_cleanup_never_removes_target_or_newer_stable_release(self):
         target = {self.target: (self.release, {"old.zip": self.good})}
         self.assertEqual(mirror.prepare_cleanup(target, self.target), [])
