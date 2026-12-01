@@ -32,6 +32,8 @@ param(
     [Alias("-days")][int]$Days = 30,
     [Alias("-json")][switch]$Json,
     [Alias("-component")][string]$HistoryComponent,
+    [Alias("-host")][string]$HistoryHost,
+    [Alias("-scope")][ValidateSet("all","current")][string]$HistoryScope,
     [Alias("-network")][ValidateSet("auto","direct","proxy")][string]$Network,
     [Alias("-file")][string]$SubscriptionFile,
     [Parameter(ValueFromRemainingArguments=$true)][string[]]$CommandArgs
@@ -574,17 +576,24 @@ function Update-MihomoSubscription {
         else { $Url | Invoke-EnvpilotProtectedDownload -Destination $newConfig }
         if ((Get-Item -LiteralPath $newConfig).Length -eq 0) { Stop-Envpilot "Downloaded subscription config is empty." }
         if ((Get-Content -LiteralPath $newConfig -TotalCount 1) -match '^\s*<(?:html|!doctype)') { Stop-Envpilot "Downloaded content looks like HTML, not a Mihomo configuration." }
-        if (Test-Path -LiteralPath $config) {
-            $backup = "$config.bak.$Script:RunId"
-            Copy-Item -LiteralPath $config -Destination $backup -Force
-            ($config + [char]9 + $backup) | Add-Content -LiteralPath $Script:RollbackLog
-            Write-Info "Backed up $config -> $backup"
-        }
         Set-YamlScalar -Path $newConfig -Key "allow-lan" -Value "false"
         Set-YamlScalar -Path $newConfig -Key "mixed-port" -Value ([string](Get-MihomoProxyPort))
         Set-YamlScalar -Path $newConfig -Key "bind-address" -Value "127.0.0.1"
         Set-YamlScalar -Path $newConfig -Key "external-controller" -Value "127.0.0.1:$(Get-MihomoApiPort)"
         Invoke-EnvpilotCore mihomo-validate --target $newConfig
+        if (Test-Path -LiteralPath $config) {
+            if ((Get-FileHash -LiteralPath $newConfig).Hash -eq (Get-FileHash -LiteralPath $config).Hash) {
+                if (-not $SubscriptionFile) {
+                    [IO.File]::WriteAllText((Join-Path $configDir "subscription.url"), $Url + "`n", [Text.UTF8Encoding]::new($false))
+                }
+                Write-Info "Mihomo subscription unchanged."
+                return
+            }
+            $backup = "$config.bak.$Script:RunId"
+            Copy-Item -LiteralPath $config -Destination $backup -Force
+            ($config + [char]9 + $backup) | Add-Content -LiteralPath $Script:RollbackLog
+            Write-Info "Backed up $config -> $backup"
+        }
         Stop-MihomoProcesses -Quiet
         Move-Item -LiteralPath $newConfig -Destination $config -Force
         if ($wasRunning) {
@@ -1022,11 +1031,13 @@ function Install-Codex {
     New-Item -ItemType Directory -Force -Path $codexDir | Out-Null
     $config = Join-Path $codexDir "config.toml"
     if (-not (Test-Path -LiteralPath $config)) {
-    @'
+    @"
 model_provider = "codex"
 model = "gpt-5.5"
 review_model = "gpt-5.5"
 model_reasoning_effort = "high"
+model_context_window = $($Script:ResolvedConfig.ENVPILOT_MODEL_CONTEXT_WINDOW)
+model_auto_compact_token_limit = $($Script:ResolvedConfig.ENVPILOT_MODEL_AUTO_COMPACT_TOKEN_LIMIT)
 disable_response_storage = true
 network_access = "enabled"
 
@@ -1035,7 +1046,7 @@ name = "codex"
 base_url = "https://yanhuoapi.com/v1"
 wire_api = "responses"
 env_key = "OPENAI_API_KEY"
-'@ | Set-Content -LiteralPath $config -Encoding UTF8
+"@ | Set-Content -LiteralPath $config -Encoding UTF8
     }
     Write-CodexAuth
     $codexCommand = Get-Command codex -ErrorAction SilentlyContinue
@@ -1175,17 +1186,32 @@ function Install-One {
     }
 }
 
+function Start-InstallProgress {
+    param([string]$Action,[string[]]$Steps)
+    $params = @('install-progress','--','start',$Action,("asset="+$AssetPath)) + @($Steps)
+    $Script:InstallOperation = Invoke-EnvpilotCore @params
+}
+
+function Complete-InstallStage {
+    param([string]$Name)
+    if ($Script:InstallOperation) { Invoke-EnvpilotCore install-progress -- done $Script:InstallOperation $Name }
+}
+
 function Invoke-Install {
     $Script:Platform = Get-EnvpilotPlatform
     $names = if ($Component -eq "all") { @("git","python","mihomo","conda","mamba","codex","github","tmux") } else { @($Component) }
+    $action = if ($Script:Upgrade) { "update" } else { "install" }
+    Start-InstallProgress $action $names
     foreach ($name in $names) {
         if ((Test-StateDone $name) -and -not $Script:Upgrade) {
             Write-Info "Skip ${name}: already marked done. Use update or -Upgrade to re-check versions."
             Add-ReportEvent $name "skipped" "already marked done"
+            Complete-InstallStage $name
             continue
         }
         if (Test-StateDone $name) { Write-Info "Re-checking installed $name for compatible updates." }
         Install-One $name
+        Complete-InstallStage $name
     }
     $action = if ($Script:Upgrade) { "update" } else { "install" }
     Save-Report $action $Component
@@ -1199,7 +1225,7 @@ function Apply-ShellProfile {
         Save-EnvpilotSnapshot
     }
     $configPath = if ($Config) { $Config } else { Join-Path $Script:ConfigDir 'config.yaml' }
-    if (Test-Path -LiteralPath $configPath) { Invoke-EnvpilotCore config-migrate --apply }
+    if (Test-Path -LiteralPath $configPath) { Invoke-EnvpilotCore config-migrate --shell-apply }
     Install-EnvpilotCommand
     Invoke-EnvpilotCore shell --shell powershell --target $profilePath
     Write-Info "Shell integration installed; original profile content preserved: $profilePath"
@@ -1244,7 +1270,7 @@ envpilot — 用户态环境安装与维护
   envpilot config edit|validate|show      编辑、校验或查看配置
   envpilot config migrate -Preview / -Yes 查看或补齐新增字段
   envpilot config export -Portable        导出可迁移的偏好
-  envpilot preflight [-Json]              检查新主机
+  envpilot preflight [git|python|network] [-Json] 检查主机、安装条件或维护网络
   envpilot codex models status|refresh    查看或刷新模型目录
   envpilot completion powershell         输出补全脚本
   envpilot plan                          查看拟议变更
@@ -1252,12 +1278,13 @@ envpilot — 用户态环境安装与维护
   envpilot install|update [组件]          安装或更新组件
   envpilot doctor                        只诊断，不覆盖恢复点
   envpilot snapshot                      创建文件恢复快照
-  envpilot restore                       恢复快照或旧 baseline
+  envpilot restore [快照路径] [-Preview]   预览或恢复快照
+  envpilot resume                        续跑最近一次中断安装的剩余步骤
   envpilot apply-shell                   接入 Shell，保留原 profile
   envpilot shell remove                  移除受管加载块
   envpilot run -- 命令 参数               在配置环境中运行子进程
   envpilot self-update                   更新 envpilot 和管理脚本
-  envpilot updates check|run|status|history|enable|disable  检查更新和管理定时任务
+  envpilot updates check|run|status|history|notices|enable|disable  检查更新和管理定时任务
   envpilot mihomo nodes|select|test       查看节点、交互选择或测试连通性
   envpilot mihomo start|stop|restart|status  管理代理进程
   envpilot mihomo update-subscription [-Network auto|direct|proxy]
@@ -1273,11 +1300,12 @@ envpilot - cross-platform user-space environment bootstrapper
 
 Configuration: envpilot init; envpilot config edit; envpilot plan; envpilot apply
 Host migration: envpilot preflight; envpilot config export -Portable
+Update connectivity: envpilot preflight network [-Json]
 Configuration upgrades: envpilot config migrate -Preview; envpilot config migrate -Yes
 Completion: envpilot completion powershell
 Models: envpilot codex models status|refresh
-Recovery: envpilot snapshot; envpilot restore; envpilot self-update
-Updates: envpilot updates check|run|status|history|enable|disable
+Recovery: envpilot snapshot, envpilot restore [SNAPSHOT] [-Preview], envpilot resume
+Updates: envpilot updates check|run|status|history|notices|enable|disable
 
 Usage:
   envpilot version (-v, -V, --version)
@@ -1334,14 +1362,23 @@ try {
         throw 'Unknown command / 未知命令。 envpilot help'
     }
     if ($Command -eq 'completion') { Invoke-EnvpilotCore completion $Component; exit 0 }
+    if ($Command -eq 'restore' -and ($Component -ne 'all' -or (Test-Path -LiteralPath (Join-Path $Script:ConfigDir 'latest-snapshot')))) {
+        $restoreArgs = @('restore')
+        if ($Component -ne 'all') { $restoreArgs += $Component }
+        if ($Preview) { $restoreArgs += '--preview' }
+        Invoke-EnvpilotCore @restoreArgs
+        exit 0
+    }
+    if ($Command -eq 'restore' -and $Preview) { throw 'Preview requires a versioned snapshot.' }
     if ($Command -eq 'preflight') {
         $arguments = @('host-preflight', '--format', $(if ($Json) { 'json' } else { 'text' }))
         if ($Component -ne 'all') { $arguments += @('--target', $Component) }
         Invoke-EnvpilotCore @arguments
         exit 0
     }
-    if ($Command -notin @("help","self-test","update-manifests","update-mihomo-cache","init","config","plan")) { Import-EnvpilotConfig }
-    $needsUpdateLock = $Command -in @('install','update','upgrade','self-update','apply') -or ($Command -eq 'mihomo' -and $Component -in @('start','stop','restart','select','port','ports','update-subscription','subscription'))
+    if ($Command -in @("updates","doctor")) { Set-EnvpilotConfigOverrides }
+    elseif ($Command -notin @("help","self-test","update-manifests","update-mihomo-cache","init","config","plan")) { Import-EnvpilotConfig }
+    $needsUpdateLock = $Command -in @('install','update','upgrade','self-update','apply','resume','reset') -or ($Command -eq 'mihomo' -and $Component -in @('start','stop','restart','select','port','ports','update-subscription','subscription'))
     if ($needsUpdateLock -and $env:ENVPILOT_UPDATE_LOCK_HELD -ne '1') {
         $reentry = @()
         foreach ($entry in $Script:ExplicitParameters.GetEnumerator()) {
@@ -1375,7 +1412,7 @@ try {
             elseif ($Component -eq 'export' -and $Portable -and !$CodexPreferences) { Invoke-EnvpilotCore config-portable }
             else { throw 'Use config edit, validate, show, migrate -Preview/-Yes or export -Portable.' }
         }
-        "plan" { Invoke-EnvpilotCore plan }
+        "plan" { Invoke-EnvpilotCore plan --shell powershell --target (Get-EnvpilotProfileTarget) }
         "apply" { Apply-EnvpilotConfig }
         "snapshot" { Save-EnvpilotSnapshot }
         "setup-command" { Install-EnvpilotCommand }
@@ -1388,6 +1425,8 @@ try {
         "updates" {
             $updateArgs = @('updates', $(if ($Component -eq 'all') { 'status' } else { $Component }), '--format', $(if ($Json) { 'json' } else { 'text' }), '--days', [string]$Days)
             if ($HistoryComponent) { $updateArgs += @('--component', $HistoryComponent) }
+            if ($HistoryHost) { $updateArgs += @('--host', $HistoryHost) }
+            if ($HistoryScope) { $updateArgs += @('--scope', $HistoryScope) }
             Invoke-EnvpilotCore @updateArgs
         }
         "run" {
@@ -1395,7 +1434,7 @@ try {
             & (Get-EnvpilotCore) run --config $(if ($Config) { $Config } else { Join-Path $Script:ConfigDir 'config.yaml' }) -- @runArgs
             exit $LASTEXITCODE
         }
-        "doctor" { Invoke-EnvpilotCore updates status --format $(if ($Json) { "json" } else { "text" }); if (!$Json) { Show-Doctor } }
+        "doctor" { Invoke-EnvpilotCore updates status --format $(if ($Json) { "json" } else { "text" }); if (!$Json) { Import-EnvpilotConfig; Show-Doctor } }
         "install" { Save-EnvpilotSnapshot; Invoke-Install }
         { $_ -in @("update","upgrade") } { Save-EnvpilotSnapshot; $Script:Upgrade = $true; Invoke-Install }
         "apply-shell" { Apply-ShellProfile }
@@ -1412,8 +1451,13 @@ try {
             if ($Component -eq 'models') { Invoke-EnvpilotCore codex-models $(if ($Value) { $Value } else { 'status' }) --format $(if ($Json) { 'json' } else { 'text' }); exit $LASTEXITCODE }
             else { Invoke-CodexCommand }
         }
-        "resume" { if (Test-Path $Script:StateFile) { Get-Content $Script:StateFile }; $Component = "all"; Invoke-Install }
-        "reset" { Remove-Item -LiteralPath $Script:StateFile -Force -ErrorAction SilentlyContinue; Write-Info "State reset." }
+        "resume" {
+            $options = @('install-progress','--','resume')
+            if ($Yes) { $options += '--yes' }
+            if ($NonInteractive) { $options += '--non-interactive' }
+            Invoke-EnvpilotCore @options
+        }
+        "reset" { Invoke-EnvpilotCore install-progress -- reset; Remove-Item -LiteralPath $Script:StateFile -Force -ErrorAction SilentlyContinue; Write-Info "State reset." }
         "update-manifests" { Update-Manifests }
         "update-mihomo-cache" { Update-MihomoCache }
         "self-test" { & (Join-Path $Script:Root "tests/test-envpilot.ps1") }

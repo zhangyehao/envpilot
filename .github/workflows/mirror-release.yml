@@ -1,0 +1,61 @@
+name: mirror-release
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+    secrets:
+      GITEE_RELEASE_TOKEN:
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Latest published stable tag
+        required: true
+      mode:
+        description: Plan, resume publication, or verify published downloads
+        type: choice
+        options: [plan, apply, verify]
+        default: plan
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gitee-release-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Inspect attachment inventory and quota
+        env:
+          TAG: ${{ inputs.tag }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITEE_ATTACHMENT_LIMIT_BYTES: ${{ vars.GITEE_ATTACHMENT_LIMIT_BYTES }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/mirror-release.py "$TAG" --mode plan | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Resume the mirror and verify both published upgrade paths
+        if: inputs.mode != 'plan'
+        env:
+          TAG: ${{ inputs.tag }}
+          MODE: ${{ inputs.mode || 'apply' }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITEE_RELEASE_TOKEN: ${{ secrets.GITEE_RELEASE_TOKEN }}
+          GITEE_RELEASE_USER: ${{ vars.GITEE_RELEASE_USER }}
+          GITEE_ATTACHMENT_LIMIT_BYTES: ${{ vars.GITEE_ATTACHMENT_LIMIT_BYTES }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/mirror-release.py "$TAG" --mode "$MODE" | tee -a "$GITHUB_STEP_SUMMARY"

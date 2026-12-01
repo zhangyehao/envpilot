@@ -97,6 +97,9 @@ codex:
   runtime: ""
   # 等待协议就绪的秒数，整数 1–600。
   ready_timeout: 60
+  # 首次创建 Codex config.toml 时使用的上下文窗口和自动压缩阈值，单位为 token。
+  model_context_window: 512000
+  model_auto_compact_token_limit: 450000
   # 只用于新建配置的供应商 base URL；保留已有 config.toml，不写入模型 JSON 覆盖。
   base_url: ""
   # env 与 file 二选一；密钥本身不写入 YAML。保留已有 auth.json。
@@ -108,6 +111,10 @@ codex:
 
 # 用 envpilot updates enable 登记一次定时任务。status 不安装、不重启。
 updates:
+  # 维护联网：inherit 使用启动器环境，direct 直连，proxy 通过配置的本机 Mihomo。
+  network: inherit
+  # 失败、恢复时保存一次本地提醒，下次交互运行 doctor、updates status 或 plan 时显示。
+  notify: false
   # 允许定时运行；false 暂停，不删除历史记录和任务。
   enabled: true
   # 成功检查的间隔：1–365 天；失败后 1 小时重试。

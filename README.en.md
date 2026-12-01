@@ -40,6 +40,8 @@ envpilot apply
 
 ### Update an existing installation
 
+**0.6.0** can restore an invalid configuration, resume the original installation and reconcile running Codex instances after external updates. Run `envpilot self-update`, confirm with `envpilot version`, then use `envpilot doctor` to inspect outstanding failures and `envpilot preflight network` to check maintenance routes. Identical Mihomo subscriptions retain existing connections. New Codex configurations use a 512000-token context window and a 450000-token auto-compaction threshold. [Recovery](docs/UPGRADE.md) · [Complete configuration](examples/config.example.en.yaml)
+
 **0.5.1** probes the build environment before compiling managed Git and verifies the standalone Python archive's SHA-256 before extraction. Run `envpilot preflight git` and `envpilot preflight python` on the Linux or macOS maintenance node. Clusters with development libraries in Anaconda can set `git.dependency_prefix: ~/anaconda3`. [Git and Python](docs/GIT-PYTHON.md)
 
 **0.5.0** adds scheduled maintenance to `envpilot doctor` and fills new YAML fields with documented defaults during an upgrade. Existing values and comments are preserved. After updating, open a new shell and press Tab after `envpilot codex mo` to complete `models`.

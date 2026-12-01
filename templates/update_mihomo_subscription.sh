@@ -59,6 +59,29 @@ mihomo_apply_local_config "$new_config"
 chmod 600 "$new_config"
 "$core" mihomo-validate --config "$config_file" --target "$new_config"
 
+if [ -f "$MIHOMO_SOURCE_CONFIG/config.yaml" ] && cmp -s "$new_config" "$MIHOMO_SOURCE_CONFIG/config.yaml"; then
+    if mihomo_runtime_running && ! cmp -s "$new_config" "$MIHOMO_RUNTIME_DIR/config.yaml"; then
+        # A different host may already have updated the shared home. Repair
+        # only this node and keep a private recovery copy until it is ready.
+        rm -f "$new_config"
+        if [ -s "$MIHOMO_RUNTIME_DIR/config.yaml" ]; then
+            new_config="$(mktemp "${TMPDIR:-/tmp}/envpilot-mihomo-recovery.XXXXXX")"
+            cp "$MIHOMO_RUNTIME_DIR/config.yaml" "$new_config"
+            backup="$new_config"
+        fi
+        "$SCRIPT_DIR/stop_mihomo.sh"
+        if ! "$SCRIPT_DIR/start_mihomo.sh"; then
+            ENVPILOT_MIHOMO_SKIP_SELECTION_SAVE=1 "$SCRIPT_DIR/stop_mihomo.sh" || true
+            if [ -n "$backup" ]; then "$SCRIPT_DIR/start_mihomo.sh" --restore-config "$backup" || true; fi
+            exit 1
+        fi
+        printf '[OK] Reloaded the updated shared subscription on this node.\n'
+    else
+        printf '[OK] Mihomo subscription unchanged.\n'
+    fi
+    if [ -z "$import_file" ]; then mihomo_save_subscription_url "$subscription_url"; fi
+    exit 0
+fi
 if [ -e "$MIHOMO_SOURCE_CONFIG/config.yaml" ]; then
     backup="$MIHOMO_SOURCE_CONFIG/config.yaml.bak.$(date +%Y%m%d%H%M%S)"
     cp -p "$MIHOMO_SOURCE_CONFIG/config.yaml" "$backup"

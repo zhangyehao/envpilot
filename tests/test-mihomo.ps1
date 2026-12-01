@@ -234,6 +234,10 @@ rules:
     Assert-FixtureSelection -Expected 'REJECT'
     $running = @(Get-FixtureProcesses)
     if ($running.Count -ne 1 -or $running[0].Id -eq $beforePid) { throw 'Running subscription update did not replace the process.' }
+    $samePid = $running[0].Id
+    Invoke-FixtureEnvpilot -Arguments @('mihomo', 'update-subscription', '-SubscriptionFile', $candidate) | Out-Null
+    $running = @(Get-FixtureProcesses)
+    if ($running.Count -ne 1 -or $running[0].Id -ne $samePid) { throw 'Identical subscription restarted the process.' }
     Invoke-FixtureEnvpilot -Arguments @('mihomo', 'stop') | Out-Null
     Assert-FixtureStopped
     Invoke-FixtureEnvpilot -Arguments @('mihomo', 'update-subscription', '-SubscriptionFile', $source) | Out-Null

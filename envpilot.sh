@@ -38,7 +38,7 @@ envpilot — 用户态环境安装与维护
   envpilot config edit|validate|show     编辑、校验或查看配置
   envpilot config migrate --preview     预览新增字段；用 --yes 写入主配置
   envpilot config export --portable     导出可迁移的偏好 YAML
-  envpilot preflight [git|python] [--json] 检查主机或受管组件的安装条件
+  envpilot preflight [git|python|network] [--json] 检查主机、安装条件或维护网络
   envpilot completion bash|zsh|powershell 生成 Tab 补全脚本
   envpilot codex models status|refresh  查看或刷新模型目录
   envpilot plan                         查看拟议变更
@@ -46,7 +46,8 @@ envpilot — 用户态环境安装与维护
   envpilot install|update [组件]         安装或更新组件
   envpilot doctor                       只诊断，不覆盖恢复点
   envpilot snapshot                     创建恢复快照
-  envpilot restore [快照路径]            恢复快照（兼容旧 baseline）
+  envpilot restore [快照路径] [--preview] 预览或恢复快照
+  envpilot resume                       续跑最近一次中断安装的剩余步骤
   envpilot apply-shell                  接入 Shell，保留原 profile
   envpilot shell remove                 移除受管加载块
   envpilot run -- 命令 参数              在选定环境中运行子进程
@@ -55,7 +56,7 @@ envpilot — 用户态环境安装与维护
   envpilot mihomo update-subscription [--network auto|direct|proxy]
                                        更新订阅；--file 路径可导入本地配置
   envpilot self-update                  更新 envpilot 和受管脚本
-  envpilot updates check|run|status|history|enable|disable
+  envpilot updates check|run|status|history|notices|enable|disable
                                        检查更新、按配置运行或管理定时任务
 
 通用选项：--config 路径，--lang auto|en|zh-CN，--mode online|offline，
@@ -73,7 +74,7 @@ Configuration workflow:
   envpilot config edit|validate|show     Edit, validate or inspect configuration.
   envpilot config migrate --preview     Preview new fields; --yes writes missing defaults.
   envpilot config export --portable     Export preferences for another host.
-  envpilot preflight [git|python] [--json]  Check host or managed tool prerequisites.
+  envpilot preflight [git|python|network] [--json]  Check the host, managed tools or update sources.
   envpilot completion bash|zsh|powershell  Print the Tab completion script.
   envpilot codex models status|refresh  Inspect or refresh model catalogs.
   envpilot plan                         Preview changes.
@@ -82,7 +83,7 @@ Configuration workflow:
   envpilot shell remove                 Remove only the managed profile block.
   envpilot run -- COMMAND [ARGS...]      Run a child with the configured environment.
   envpilot self-update                  Update envpilot and installed management scripts.
-  envpilot updates check|run|status|history|enable|disable
+  envpilot updates check|run|status|history|notices|enable|disable
                                        Check releases, run the configured policy, or manage scheduling.
 
 Usage:
@@ -95,7 +96,7 @@ Usage:
                                       Back up changes and update only the managed profile block.
   envpilot setup-command      Install ~/.local/bin/envpilot without replacing the shell profile.
   envpilot rollback           Restore the most recent envpilot-managed backup.
-  envpilot restore            Restore a managed-file snapshot, with legacy baseline support.
+  envpilot restore [SNAPSHOT] [--preview]  Preview or restore a managed-file snapshot.
   envpilot mihomo [start|stop|restart|status|port PORT|ports PROXY_PORT API_PORT|update-subscription [URL]]
   envpilot mihomo nodes [GROUP]          List groups and available nodes.
   envpilot mihomo select [GROUP] [NODE]  Select interactively or by exact name; remember per host.
@@ -146,6 +147,8 @@ parse_args()
     EP_RUN_ARGS=()
     EP_UPDATE_FORMAT=text
     EP_HISTORY_DAYS=30
+    EP_HISTORY_HOST=""
+    EP_HISTORY_SCOPE=""
     EP_HISTORY_COMPONENT=""
     EP_MIHOMO_FILE=""
     EP_INIT_POLICY=""
@@ -197,7 +200,7 @@ parse_args()
                 case "${2:-}" in check|nightly) ;; *) ep_die '--policy requires check or nightly' ;; esac
                 EP_INIT_POLICY="$2"; shift 2 ;;
             --preview)
-                [ "$EP_COMMAND:$EP_ACTION" = config:migrate ] || ep_die 'Use config migrate --preview'
+                [ "$EP_COMMAND:$EP_ACTION" = config:migrate ] || [ "$EP_COMMAND" = restore ] || ep_die 'Use config migrate --preview or restore --preview'
                 EP_PREVIEW=1; shift ;;
             --codex-preferences)
                 [ "$EP_COMMAND:$EP_ACTION" = config:export ] || ep_die 'Use config export --codex-preferences'
@@ -221,6 +224,11 @@ parse_args()
                 esac
                 [ -n "${2:-}" ] || ep_die '--file requires a path'
                 export EP_MIHOMO_FILE="$2"; shift 2 ;;
+            --host|--scope)
+                [ "$EP_COMMAND:$EP_ACTION" = updates:history ] || ep_die "$arg requires updates history"
+                [ -n "${2:-}" ] || ep_die "$arg requires a value"
+                if [ "$arg" = --host ]; then EP_HISTORY_HOST="$2"; else EP_HISTORY_SCOPE="$2"; fi
+                shift 2 ;;
             --days)
                 [ -n "${2:-}" ] || ep_die '--days requires a value'
                 EP_HISTORY_DAYS="$2"; shift 2 ;;
@@ -329,7 +337,6 @@ run_doctor()
     ep_init
     ep_platform_detect
     ep_log "envpilot doctor"
-    ep_core updates status --format text
     ep_platform_print
     ep_doctor_command
     ep_doctor_git
@@ -368,6 +375,7 @@ install_one()
         *) ep_die "Unknown component: $component" ;;
     esac
     ep_history_finish 0
+    ep_install_progress_done "$component"
 }
 
 ep_install_no_proxy_add()
@@ -385,6 +393,8 @@ ep_install_no_proxy_add()
 
 ep_prepare_install_proxy()
 {
+    # The maintenance process has already selected and exported its network route.
+    case "${ENVPILOT_MAINTENANCE_ROUTE:-}" in direct|proxy) return 0 ;; esac
     local config proxy_port
     config="$(ep_mihomo_config_file 2>/dev/null || true)"
     [ -s "$config" ] || {
@@ -428,7 +438,12 @@ run_install()
     [ "$EP_UPGRADE" = "1" ] && action="update"
     ep_init
     ep_platform_detect
-    if [ "${EP_CONFIG_APPLY:-0}" != 1 ]; then ep_snapshot; fi
+    if [ "${EP_CONFIG_APPLY:-0}" != 1 ]; then
+        ep_snapshot
+        local -a stages=("$EP_COMPONENT")
+        if [ "$EP_COMPONENT" = all ]; then stages=(mihomo git python conda mamba codex github tmux); fi
+        EP_INSTALL_OPERATION="$(ep_core install-progress -- start "$action" "asset=${EP_ASSET_PATH:-}" "${stages[@]}")"
+    fi
     ep_report_start "$action" "$EP_COMPONENT"
 
     case "$EP_COMPONENT" in
@@ -442,6 +457,7 @@ run_install()
                 if ep_state_is_done "$component" && [ "$EP_UPGRADE" != "1" ]; then
                     ep_log "Skip $component: already marked done. Use update or --upgrade to re-check versions."
                     ep_report_event "$component" "skipped" "already marked done" "" "" ""
+                    ep_install_progress_done "$component"
                     continue
                 fi
                 if ep_state_is_done "$component"; then
@@ -484,25 +500,24 @@ run_apply_shell()
 
 run_resume()
 {
-    ep_init
-    if [ ! -s "$EP_STATE_FILE" ]; then
-        ep_log "No interrupted or partial state found."
-        return 0
-    fi
-    ep_log "Current state:"
-    sed 's/^/  /' "$EP_STATE_FILE"
-    ep_log "Resuming install all with completed stages skipped."
-    EP_COMPONENT="all"
-    run_install
+    local -a options=(resume)
+    if [ "${EP_ASSUME_YES:-0}" = 1 ]; then options+=(--yes); fi
+    if [ "${EP_NON_INTERACTIVE:-0}" = 1 ]; then options+=(--non-interactive); fi
+    ep_core install-progress -- "${options[@]}"
 }
 
 run_restore()
 {
-    ep_init
-    ep_platform_detect
-    if [ -n "${EP_ACTION:-}" ] || [ -r "$EP_CONFIG_DIR/latest-snapshot" ]; then
-        ep_core restore ${EP_ACTION:+"$EP_ACTION"}
+    if [ -n "${EP_ACTION:-}" ] || [ -r "${ENVPILOT_CONFIG_DIR:-$HOME/.config/envpilot}/latest-snapshot" ]; then
+        local -a restore_args=()
+        if [ -n "${EP_ACTION:-}" ]; then restore_args+=("$EP_ACTION"); fi
+        if [ "$EP_PREVIEW" = 1 ]; then restore_args+=(--preview); fi
+        ep_core restore ${restore_args[@]+"${restore_args[@]}"}
     else
+        [ "$EP_PREVIEW" != 1 ] || ep_die 'Preview requires a versioned snapshot.'
+        ep_init
+        ep_platform_detect
+        ep_config_load || return
         ep_restore_doctor_baseline
     fi
 }
@@ -542,6 +557,7 @@ run_codex()
 run_reset()
 {
     ep_init
+    ep_core install-progress -- reset
     if [ -e "$EP_STATE_FILE" ]; then
         rm -f "$EP_STATE_FILE"
         ep_log "Removed state file: $EP_STATE_FILE"
@@ -618,10 +634,13 @@ main()
             return ;;
         completion) ep_core completion "$EP_ACTION"; return ;;
         preflight) ep_core host-preflight --target "$EP_ACTION" --format "$EP_UPDATE_FORMAT"; return ;;
-        doctor) if [ "$EP_UPDATE_FORMAT" = json ]; then ep_core updates status --format json; return; fi; ep_config_load || return ;;
-        plan) ep_core plan; return ;;
+        doctor) ep_core updates status --format "$EP_UPDATE_FORMAT" || return; if [ "$EP_UPDATE_FORMAT" = json ]; then return; fi; ep_config_load || return ;;
+        updates)
+            ep_core updates "${EP_ACTION:-status}" --format "$EP_UPDATE_FORMAT" --days "$EP_HISTORY_DAYS" --component "$EP_HISTORY_COMPONENT" --host "$EP_HISTORY_HOST" --scope "$EP_HISTORY_SCOPE"; return ;;
+        plan) ep_plan_config; return ;;
+        restore) run_restore; return ;;
 
-        apply|apply-shell|install|update|upgrade|setup-command|restore|rollback|shell|updates|self-update|snapshot|run|mihomo|codex|resume|reset) ep_config_load || return ;;
+        apply|apply-shell|install|update|upgrade|setup-command|restore|rollback|shell|self-update|snapshot|run|mihomo|codex|resume|reset) ep_config_load || return ;;
         *) ep_unknown_command "$EP_COMMAND" ;;
     esac
     case "$EP_COMMAND" in
@@ -633,7 +652,7 @@ main()
                         return
                     fi ;;
             esac ;;
-        install|update|upgrade|self-update|apply)
+        install|update|upgrade|self-update|apply|resume|reset)
             if [ "${ENVPILOT_UPDATE_LOCK_HELD:-0}" != 1 ]; then
                 "$(ep_core_path)" update-lock -- bash "$ENVPILOT_ROOT/envpilot.sh" "${original_args[@]}"
                 return
@@ -648,14 +667,12 @@ main()
             ;;
         shell) ep_init; ep_platform_detect; ep_core shell "${EP_ACTION:-install}" --shell "$(basename "${SHELL:-bash}")" ;;
         self-update) ep_history_begin envpilot; ep_self_update; ep_history_finish 0 ;;
-        updates) ep_core updates "${EP_ACTION:-status}" --format "$EP_UPDATE_FORMAT" --days "$EP_HISTORY_DAYS" --component "$EP_HISTORY_COMPONENT" ;;
         doctor) run_doctor ;;
         install) run_install ;;
         update|upgrade) run_update ;;
         apply-shell) run_apply_shell ;;
         setup-command) ep_init; ep_setup_command ;;
         rollback) ep_init; ep_rollback_latest ;;
-        restore) run_restore ;;
         mihomo)
             case "$EP_MIHOMO_ACTION" in
                 update-subscription|subscription)

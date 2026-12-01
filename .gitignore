@@ -5,6 +5,7 @@ downloads/*
 !downloads/mihomo-windows-amd64-compatible-*.zip
 !downloads/country.mmdb
 !downloads/geoip.metadb
+!downloads/mihomo-cache.json
 
 # Secrets and generated configs
 *.key

@@ -10,11 +10,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -92,14 +90,18 @@ func InstallCore(root string) error {
 }
 
 func downloadBytes(url string, limit int64) ([]byte, error) {
-	client := http.Client{Timeout: 90 * time.Second}
+	client := maintenanceClient(90 * time.Second)
 	resp, e := client.Get(url)
 	if e != nil {
 		return nil, e
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("download returned HTTP %d", resp.StatusCode)
+		host := ""
+		if resp.Request != nil {
+			host = resp.Request.URL.Hostname()
+		}
+		return nil, responseError(resp, host, time.Now())
 	}
 	b, e := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if e == nil && int64(len(b)) > limit {
@@ -108,27 +110,13 @@ func downloadBytes(url string, limit int64) ([]byte, error) {
 	return b, e
 }
 func BundleUpdate(c Config, root, configPath string) error {
-	api := "https://api.github.com/repos/zhangyehao/envpilot/releases/latest"
 	base := "https://github.com/zhangyehao/envpilot/releases/download/"
 	if c.Install.ReleaseSource == "gitee" {
-		api = "https://gitee.com/api/v5/repos/zhangyehao0422/envpilot/releases/latest"
-		base = "https://gitee.com/zhangyehao0422/envpilot/releases/download/"
+		base = giteeRepository + "/releases/download/"
 	}
-	b, e := downloadBytes(api, 4<<20)
+	release, e := envpilotRelease(c.Install.ReleaseSource)
 	if e != nil {
 		return e
-	}
-	var release struct {
-		ID         int64  `json:"id"`
-		Tag        string `json:"tag_name"`
-		Draft      bool   `json:"draft"`
-		Prerelease bool   `json:"prerelease"`
-	}
-	if e = json.Unmarshal(b, &release); e != nil {
-		return e
-	}
-	if release.Draft || release.Prerelease || !regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`).MatchString(release.Tag) {
-		return fmt.Errorf("invalid stable release metadata")
 	}
 	version := strings.TrimPrefix(release.Tag, "v")
 	old, e := os.ReadFile(filepath.Join(root, "VERSION"))
@@ -152,13 +140,15 @@ func BundleUpdate(c Config, root, configPath string) error {
 	}
 	name := fmt.Sprintf("envpilot-%s-%s-%s%s", version, runtime.GOOS, arch, extension)
 	packageURL, checksumURL := base+release.Tag+"/"+name, base+release.Tag+"/SHA256SUMS"
-	if c.Install.ReleaseSource == "gitee" {
-		packageURL, checksumURL, e = giteeAssetURLs(release.ID, name)
-		if e != nil {
-			return e
+	namedPackageURL := packageURL
+	sums, e := downloadBytes(checksumURL, 1<<20)
+	if e != nil && c.Install.ReleaseSource == "gitee" && release.ID > 0 {
+		var lookupErr error
+		packageURL, checksumURL, lookupErr = giteeAssetURLs(release.ID, name)
+		if lookupErr == nil {
+			sums, e = downloadBytes(checksumURL, 1<<20)
 		}
 	}
-	sums, e := downloadBytes(checksumURL, 1<<20)
 	if e != nil {
 		return e
 	}
@@ -173,6 +163,11 @@ func BundleUpdate(c Config, root, configPath string) error {
 		return fmt.Errorf("matching release checksum is missing")
 	}
 	archive, e := downloadBytes(packageURL, 512<<20)
+	if e != nil && c.Install.ReleaseSource == "gitee" && release.ID > 0 && packageURL == namedPackageURL {
+		if fallback, _, err := giteeAssetURLs(release.ID, name); err == nil {
+			archive, e = downloadBytes(fallback, 512<<20)
+		}
+	}
 	if e != nil {
 		return e
 	}

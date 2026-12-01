@@ -40,6 +40,8 @@ envpilot apply
 
 ### 更新已有安装
 
+**0.6.0** 可恢复损坏的主配置、续跑原安装步骤，并在夜间识别 Codex 节点上的旧服务。先运行 `envpilot self-update` 和 `envpilot version`；用 `envpilot doctor` 查看尚未恢复的故障，用 `envpilot preflight network` 检查定时任务的网络路径。相同的 Mihomo 订阅会保留当前连接。新建 Codex 配置使用 512000 个上下文 token，达到 450000 个 token 时触发自动压缩。[更新与恢复](docs/UPGRADE.zh-CN.md) · [完整配置](examples/config.example.zh-CN.yaml)
+
 **0.5.1** 在受管 Git 构建前探测本机工具链，独立 Python 解压前校验下载文件的 SHA-256。在 Linux/macOS 维护节点运行 `envpilot preflight git` 和 `envpilot preflight python` 检查安装条件。已有 Anaconda 开发库的旧集群可配置 `git.dependency_prefix: ~/anaconda3`。[Git 和 Python](docs/GIT-PYTHON.zh-CN.md)
 
 **0.5.0** 将自动维护放进 `envpilot doctor`。升级时会为已有主配置补上新增字段、默认值和说明，保留已有值和注释。升级后打开新终端，可用 Tab 补全命令，例如输入 `envpilot codex mo` 后按 Tab 得到 `models`。

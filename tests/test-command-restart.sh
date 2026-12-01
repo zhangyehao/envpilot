@@ -111,12 +111,17 @@ sed 's/0.153.0/0.154.0/g' "$source_dir/codex" > "$source_dir/codex.new"
 mv "$source_dir/codex.new" "$source_dir/codex"
 chmod 700 "$source_dir/codex"
 export FAKE_CODEX_VERSION=0.154.0
+echo '[TEST] external upgrade is detected without a pending marker'
+test ! -e "$runtime/.pending-switch"
+drift=0
+bash "$manager" verify-if-running || drift=$?
+[ "$drift" = 76 ]
 echo '[TEST] updating prepares a generation but keeps active/unknown tasks on the previous runtime'
 original_gen="$(readlink "$runtime/current")"
 for state in active unknown; do
     printf '%s\n' "$state" > "$CODEX_HOME/app-server-control/test-activity"
     ret=0
-    bash "$manager" update || ret=$?
+    bash "$manager" reconcile || ret=$?
     [ "$ret" = 75 ]
     [ "$(cat "$pid_file")" = "$before" ]
     [ "$(readlink "$runtime/current")" = "$original_gen" ]
@@ -155,6 +160,10 @@ if ENVPILOT_CODEX_SOURCE_BIN="$fixture/bad-source" bash "$manager" restart; then
 kill -0 "$before"
 [ "$(cat "$pid_file")" = "$before" ]
 bash "$manager" stop
+echo '[TEST] reconciling after an intentional stop leaves the service stopped'
+bash "$manager" reconcile
+test ! -e "$pid_file"
+! bash "$manager" running
 echo '[TEST] socket symlinks are resolved for readiness, ownership and lifecycle'
 for link_mode in absolute relative; do
     export FAKE_CODEX_SOCKET_SYMLINK="$link_mode"

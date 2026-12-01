@@ -1,6 +1,6 @@
 # 搬到新服务器
 
-在原机器导出个人偏好。第一个文件包含 envpilot 的组件选择、策略组显示顺序和更新策略。第二个文件只包含 Codex 配置顶层已设置的 `model` 和 `model_reasoning_effort`。使用命名 profile 时，请在新机单独配置对应 profile。
+在原机器导出个人偏好。第一个文件包含 envpilot 的组件选择、策略组显示顺序和更新策略。第二个文件只包含 Codex 配置顶层已设置的 `model`、`model_reasoning_effort`、`model_context_window` 和 `model_auto_compact_token_limit`。使用命名 profile 时，请在新机单独配置对应 profile。
 
 ```bash
 envpilot config export --portable > envpilot-preferences.yaml

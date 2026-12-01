@@ -2,6 +2,22 @@
 
 [简体中文](UPGRADE.zh-CN.md)
 
+## Recovery and resuming installations in 0.6.0
+
+If the main YAML is invalid, use the original user account, configuration directory and custom `--config PATH`, if any.
+
+```bash
+envpilot restore --preview
+envpilot restore
+envpilot config validate
+```
+
+Pass an explicit snapshot directory to restore an earlier snapshot. Preview lists the paths to restore or remove. When the live YAML is invalid, recovery uses the saved configuration from the user's managed snapshots. External package-manager transactions are outside the file restore.
+
+Manual `install`, `update` and `apply` operations record their ordered stages. After an interruption, `envpilot resume` continues the most recent unfinished operation for the same host and config file, using its original component list, prefix and network mode. For a pre-0.6.0 installation, repeat the original command, since older state files only recorded completed components. `envpilot reset` clears the current configuration's pending installations.
+
+When upgrading a 0.5.1 platform package, the previous updater finishes writing the actual result to history first. The next command that loads the new configuration fills in the missing YAML fields. Run `envpilot config validate` to complete this step and `envpilot updates history --component envpilot` to check the version change.
+
 ## Complete configuration in 0.5.0
 
 `init` writes all editable fields and their documentation to the main YAML. A Git or platform-package self-update runs the new entrypoint, snapshots the existing file and fills missing fields. After pulling source manually, run `envpilot apply-shell` for the same migration. To preview and apply it separately:
@@ -64,12 +80,12 @@ Run `bash envpilot.sh ...` inside the checkout, or use `bash "$HOME/envpilot/env
 
 ## Upgrade using a platform package (Linux/macOS)
 
-This downloads the fixed 0.5.1 release for your OS and architecture, verifies SHA-256, and extracts to a new directory. The package includes the configuration helper and leaves the old checkout available:
+This downloads the fixed 0.6.0 release for your OS and architecture, verifies SHA-256, and extracts to a new directory. The package includes the configuration helper and leaves the old checkout available:
 
 ```bash
 (
   set -eu
-  version=0.5.1
+  version=0.6.0
   case "$(uname -s)" in Linux) os=linux ;; Darwin) os=darwin ;; *) echo 'Select a package for your OS'; exit 1 ;; esac
   case "$(uname -m)" in x86_64|amd64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; armv7l) arch=armv7 ;; *) echo 'Unsupported architecture'; exit 1 ;; esac
   asset="envpilot-$version-$os-$arch.tar.gz"
@@ -91,7 +107,7 @@ This downloads the fixed 0.5.1 release for your OS and architecture, verifies SH
 After all commands succeed, enter the extracted directory. If it already exists, inspect its contents instead of overwriting it:
 
 ```bash
-cd "$HOME/.local/share/envpilot/releases/envpilot-0.5.1"
+cd "$HOME/.local/share/envpilot/releases/envpilot-0.6.0"
 ```
 
 ## Register the command and apply configuration

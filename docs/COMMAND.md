@@ -26,6 +26,10 @@ Version aliases: `version`, `-v`, `-V`, `-version`, `--version`. Help aliases: `
 
 ## Maintenance and command completion
 
+- `envpilot restore --preview` lists the files the latest snapshot would restore or remove. Select a different snapshot with `envpilot restore SNAPSHOT --preview`, then omit `--preview` to restore it. This also works with a damaged main YAML file. Use `-Preview` in PowerShell.
+- `envpilot resume` continues the last interrupted install, update or apply for the current host and configuration, using the original components, mode and installation path. Repeat the original command for operations interrupted before 0.6.0.
+- `envpilot preflight network` checks update sources using the configured maintenance route. `envpilot updates notices` reads local maintenance notifications.
+
 - `envpilot doctor` displays policy, actual scheduler registration, recent invocations and component results. `doctor --json` prints the maintenance report.
 - `envpilot codex models status` shows observed catalogs. `refresh` queries the provider, installed CLI and serving socket again.
 - `envpilot config migrate --preview` shows missing settings. Use `--yes` to write them. Use `envpilot config export --portable` and `envpilot preflight` to move hosts.

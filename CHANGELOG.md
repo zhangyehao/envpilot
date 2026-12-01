@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.6.0 - 2026-12-01
+
+### 中文
+
+- 夜间维护区分定时器唤醒、实际工作与尚未恢复的失败。配置无效时仍记录心跳。更新历史可跳过个别损坏记录，支持节点和配置范围筛选。维护网络可选择继承、直连或本地代理，并记录来源和重试时间。
+- Codex 定时检查对照节点副本和正在运行的服务。外部升级后，获准安装的节点可在维护窗口内空闲时切换。供应商模型目录支持游标分页。新建 Codex 配置的上下文窗口为 512000，自动压缩阈值为 450000。
+- Mihomo 订阅生效配置相同时记录为未变化，保留当前代理进程。
+- `envpilot restore --preview` 可以在主 YAML 损坏时预览恢复。新安装的 `resume` 只重试原操作尚未完成的阶段。Shell 变更预览会核对当前加载块及生成配置。
+- 发布前校验离线缓存并测试候选 Codex。发布后按摘要核对 GitHub 和 Gitee 附件，验证上一版的升级路径。Gitee 空间不足时，验证历史备份后仅保留最新发行版的上传附件。
+
+### English
+
+- Maintenance distinguishes timer wake-ups from completed work and outstanding failures, records invalid configuration, tolerates damaged history entries, and reports selected network routes and retry deadlines.
+- Scheduled Codex checks detect drift in running node-local instances. Approved updates use the maintenance window and idle checks. Provider model catalogs support cursor pagination. New Codex configurations use a 512000-token context window and a 450000-token auto-compaction threshold.
+- Refreshing an identical effective Mihomo subscription retains the current process and connections.
+- Preview and restore snapshots even if the main YAML is invalid. Resume the unfinished stages of the original installation and inspect Shell integration changes before applying them.
+- CI validates bundled offline assets and exercises the candidate Codex CLI. The release mirror verifies downloads and upgrades from the previous release. When Gitee lacks space, it verifies the recovery copies and keeps the latest release's uploaded files.
+
 ## 0.5.1 - 2026-11-19
 
 - Validate saved configuration after `config edit`, report effective policy changes, and re-read configuration before starting queued installations. Scheduler invocations pick up changes to maintenance paths without re-registration.

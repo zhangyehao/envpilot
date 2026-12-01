@@ -30,6 +30,11 @@ func (p Updates) forComponent(name string) Updates {
 }
 
 func validateMaintenance(u Updates) error {
+	switch u.Network {
+	case "inherit", "direct", "proxy":
+	default:
+		return fmt.Errorf("updates.network: expected inherit, direct or proxy")
+	}
 	if strings.ContainsAny(u.MaintenanceHost, " \r\n\t/\\") {
 		return fmt.Errorf("updates.maintenance_host: enter a hostname")
 	}
@@ -78,9 +83,15 @@ func dueAt(prev UpdateResult, p Updates, now time.Time) time.Time {
 	}
 	switch prev.Status {
 	case "failed":
+		if !prev.RetryAt.IsZero() {
+			return prev.RetryAt
+		}
 		return prev.LastAttempt.Add(time.Hour)
 	case "deferred":
 		if p.AutoApply {
+			if prev.ErrorCode == "E_CODEX_DRIFT" {
+				return nextUpdateWindow(p, now)
+			}
 			return nextUpdateWindow(p, prev.LastAttempt.Add(time.Hour))
 		}
 	case "available":
@@ -193,7 +204,9 @@ func (u updateRunner) run(c Config, root, path string, force bool) (UpdateState,
 	didWork := false
 	for i, name := range names {
 		p := taskPolicy(c.Updates, name)
-		p.AutoApply = p.AutoApply && owner
+		// The maintenance host owns shared installations. Each node owns its
+		// local Codex service and may switch it during its policy window.
+		p.AutoApply = p.AutoApply && (owner || name == "codex")
 		r := state.Results[i]
 		next := dueAt(r, p, now)
 		checked := false
@@ -206,7 +219,7 @@ func (u updateRunner) run(c Config, root, path string, force bool) (UpdateState,
 			if next.IsZero() || next.Before(now) {
 				next = nextUpdateWindow(p, now)
 			}
-		case force || !now.Before(next):
+		case (force && !now.Before(r.RetryAt)) || !now.Before(next):
 			didWork = true
 			checked = true
 			if err := u.verify(false); err != nil {
@@ -219,6 +232,14 @@ func (u updateRunner) run(c Config, root, path string, force bool) (UpdateState,
 				return state, err
 			}
 			r.LastAttempt = u.now().UTC()
+			if r.Status == "failed" {
+				r.ConsecutiveFailures++
+			} else {
+				if previous[name].ConsecutiveFailures > 0 {
+					r.LastRecovery = r.LastAttempt
+				}
+				r.ConsecutiveFailures = 0
+			}
 			if r.Status != "failed" && r.Status != "deferred" && r.Status != "not_installed" && r.Status != "external" && r.Status != "unmanaged_version" {
 				r.LastSuccess = r.LastAttempt
 			}
@@ -295,6 +316,8 @@ func actionError(r UpdateResult, err error, code string) UpdateResult {
 func (u updateRunner) check(c Config, root, path string, r UpdateResult, p Updates, allowApply bool) (UpdateResult, error) {
 	name := r.Component
 	r.ErrorCode = ""
+	r.RetryAt = time.Time{}
+	r.FailedSource = ""
 	tool := name
 	if name == "models" {
 		tool = "codex"
@@ -312,6 +335,10 @@ func (u updateRunner) check(c Config, root, path string, r UpdateResult, p Updat
 		return r, nil
 	}
 	if name == "models" || name == "subscription" {
+		before := ""
+		if name == "subscription" {
+			before = subscriptionRevision("")
+		}
 		if err := u.verify(name == "subscription"); err != nil {
 			return r, err
 		}
@@ -321,6 +348,9 @@ func (u updateRunner) check(c Config, root, path string, r UpdateResult, p Updat
 		r.Status = "checked"
 		if name == "subscription" {
 			r.Status = "refreshed"
+			if before != "" && before == subscriptionRevision("") {
+				r.Status = "unchanged"
+			}
 		}
 		return r, nil
 	}
@@ -332,19 +362,13 @@ func (u updateRunner) check(c Config, root, path string, r UpdateResult, p Updat
 		r.Status = "external"
 		return r, nil
 	}
-	if name == "codex" && c.Updates.MaintenanceHost != "" && u.task != nil && runtime.GOOS != "windows" {
-		host, _ := os.Hostname()
-		if !maintenanceOwner(c.Updates.MaintenanceHost, host) {
-			if err = u.task(c, root, path, "codex-verify"); err != nil {
-				return actionError(r, err, "E_UPDATE_NODE_VERIFY"), nil
-			}
-		}
+	host, _ := os.Hostname()
+	owner := maintenanceOwner(c.Updates.MaintenanceHost, host)
+	latest, upstreamErr := u.latest(c, name)
+	newer := upstreamErr == nil && newerComponentVersion(name, latest, v)
+	if upstreamErr == nil {
+		r.Latest, r.LastUpstreamSuccess = latest, u.now().UTC()
 	}
-	latest, err := u.latest(c, name)
-	if err != nil {
-		return actionError(r, err, "E_UPDATE_CHECK"), nil
-	}
-	r.Latest, r.LastUpstreamSuccess = latest, u.now().UTC()
 	automatic := allowApply && p.AutoApply && inUpdateWindow(p, u.now())
 	if automatic {
 		// Upstream and version probes may take minutes on shared filesystems.
@@ -353,22 +377,50 @@ func (u updateRunner) check(c Config, root, path string, r UpdateResult, p Updat
 			return r, err
 		}
 	}
-	if !newerComponentVersion(name, r.Latest, v) {
-		if name == "codex" && r.PendingSwitch && !automatic {
-			r.Status, r.ErrorCode = "deferred", "E_CODEX_PENDING"
-			return r, nil
+	switched := false
+	// Managed CLI upgrades already reconcile the service. In every other
+	// case, compare the serving process with the local persistent package.
+	if name == "codex" && runtime.GOOS != "windows" && u.task != nil && !(automatic && owner && newer) {
+		probeErr := u.task(c, root, path, "codex-verify")
+		var exit *exec.ExitError
+		drift := errors.As(probeErr, &exit) && exit.ExitCode() == 76
+		if probeErr != nil && !drift {
+			return actionError(r, probeErr, "E_UPDATE_NODE_VERIFY"), nil
 		}
-		if name == "codex" && automatic && u.task != nil && runtime.GOOS != "windows" {
-			if err = u.task(c, root, path, "codex-reconcile"); err != nil {
-				return actionError(r, err, "E_UPDATE_VERIFY"), nil
-			}
-			if r.PendingSwitch {
-				r.Status = "updated"
-				r.PendingSwitch = false
+		r.PendingSwitch = drift
+		if drift {
+			if !automatic || !inUpdateWindow(p, u.now()) {
+				r.Status, r.ErrorCode = "deferred", "E_CODEX_DRIFT"
 				return r, nil
 			}
+			if err := u.verify(true); err != nil {
+				return r, err
+			}
+			if err := u.task(c, root, path, "codex-reconcile"); err != nil {
+				return actionError(r, err, "E_UPDATE_VERIFY"), nil
+			}
+			switched = true
+			r.PendingSwitch = false
+			r.LastApplied = u.now().UTC()
 		}
+	}
+	if upstreamErr != nil {
+		r = actionError(r, upstreamErr, "E_UPDATE_CHECK")
+		var upstream *upstreamError
+		if errors.As(upstreamErr, &upstream) {
+			r.ErrorCode, r.RetryAt, r.FailedSource = upstream.Code, upstream.RetryAt, upstream.Host
+		}
+		return r, nil
+	}
+	if !newer {
 		r.Status = "current"
+		if switched {
+			r.Status = "updated"
+		}
+		return r, nil
+	}
+	if name == "codex" && !owner {
+		r.Status = "other_host"
 		return r, nil
 	}
 	r.Status = "available"

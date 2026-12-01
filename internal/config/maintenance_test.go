@@ -107,6 +107,20 @@ func TestMaintenanceHostAndPolicyInheritance(t *testing.T) {
 	}
 }
 
+func TestSubscriptionCheckKeepsLastAppliedWhenUnchanged(t *testing.T) {
+	h := testHome(t)
+	path := filepath.Join(h, ".config", "mihomo", "config.yaml")
+	if err := WriteAtomic(path, []byte("rules: []"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c := Defaults()
+	u := updateRunner{now: time.Now, installed: func(Config, string, string) (string, error) { return "1.0.0", nil }, task: func(Config, string, string, string) error { return nil }}
+	r, err := u.check(c, ".", "cfg", UpdateResult{Component: "subscription"}, c.Updates, true)
+	if err != nil || r.Status != "unchanged" || !r.LastApplied.IsZero() {
+		t.Fatal(r, err)
+	}
+}
+
 func TestCodexStagedUpdateRetriesSwitchWithoutReinstall(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix app-server lifecycle")
@@ -126,6 +140,9 @@ func TestCodexStagedUpdateRetriesSwitchWithoutReinstall(t *testing.T) {
 	u := updateRunner{now: func() time.Time { return now }, installed: func(Config, string, string) (string, error) { return version, nil }, latest: func(Config, string) (string, error) { return "1.1.0", nil },
 		apply: func(Config, string, string, string) error { installs++; version = "1.1.0"; return busy },
 		task: func(_ Config, _, _, name string) error {
+			if name == "codex-verify" {
+				return exec.Command("/bin/sh", "-c", "exit 76").Run()
+			}
 			if name != "codex-reconcile" {
 				t.Fatal(name)
 			}
@@ -145,6 +162,51 @@ func TestCodexStagedUpdateRetriesSwitchWithoutReinstall(t *testing.T) {
 	state, err = u.run(c, ".", path, false)
 	if err != nil || installs != 1 || switches != 1 || state.Results[0].Status != "updated" || !state.Results[0].LastApplied.Equal(now) {
 		t.Fatal(state, err, installs, switches)
+	}
+}
+
+func TestSecondaryNodeReconcilesOnlyItsRuntime(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix app-server lifecycle")
+	}
+	testHome(t)
+	c := Defaults()
+	c.Updates.Components = []string{"codex"}
+	c.Updates.Envpilot, c.Updates.Models.Enabled = false, false
+	c.Updates.Timezone, c.Updates.MaintenanceHost = "UTC", "another.example.invalid"
+	c.Updates.AutoApply = true
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	drift := exec.Command("/bin/sh", "-c", "exit 76").Run()
+	switches := 0
+	u := updateRunner{
+		now:       func() time.Time { return now },
+		installed: func(Config, string, string) (string, error) { return "1.1.0", nil },
+		latest:    func(Config, string) (string, error) { return "1.2.0", nil },
+		apply:     func(Config, string, string, string) error { t.Fatal("shared install from secondary node"); return nil },
+		task: func(_ Config, _, _, name string) error {
+			if name == "codex-verify" {
+				return drift
+			}
+			if name != "codex-reconcile" {
+				t.Fatal(name)
+			}
+			switches++
+			drift = nil
+			return nil
+		},
+	}
+	path := filepath.Join(Dir(), "config.yaml")
+	s, err := u.run(c, ".", path, false)
+	if err != nil || s.Results[0].ErrorCode != "E_CODEX_DRIFT" || switches != 0 {
+		t.Fatal(s, switches, err)
+	}
+	now = s.Results[0].NextCheck
+	if now.Hour() != 3 {
+		t.Fatal(now)
+	}
+	s, err = u.run(c, ".", path, false)
+	if err != nil || s.Results[0].Status != "other_host" || s.Results[0].PendingSwitch || switches != 1 || !s.Results[0].LastApplied.Equal(now) {
+		t.Fatal(s, switches, err)
 	}
 }
 

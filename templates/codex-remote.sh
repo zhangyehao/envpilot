@@ -759,9 +759,14 @@ server_operation()
     if [ "$operation" = stop ]; then
         stop_server || status=$?
         if [ "$status" = 0 ]; then rm -f "$pending"; fi
-    elif [ "$operation" = reconcile ] && { [ ! -f "$pending" ] || [ -z "$old_pid" ]; }; then
+    elif [ "$operation" = reconcile ] && [ -z "$old_pid" ]; then
         # Stopping a service deliberately must never make a scheduled retry start it.
-        [ -n "$old_pid" ] || rm -f "$pending"
+        if { [ -S "$SOCKET" ] || [ -L "$SOCKET" ]; } && ! socket_listener_state; then
+            warn "Control socket owner is unknown; no process was stopped."
+            status=1
+        else
+            rm -f "$pending"
+        fi
     else
         if [ -x "$(local_bin)" ]; then previous="$(resolve_link "$(local_current_dir)")"; fi
         case "$operation" in
@@ -945,22 +950,32 @@ case "$action" in
         fi
         ;;
     reconcile)
-        if [ -f "$RUNTIME_ROOT/.pending-switch" ]; then server_operation reconcile; fi
+        if [ -d "$CONTROL_DIR" ]; then server_operation reconcile; fi
         ;;
     update)
         server_operation update
         ;;
     verify|verify-if-running)
         if [ "$action" = verify-if-running ] && ! read_server_pid >/dev/null; then
-            if socket_ready; then die "Cannot verify the owner of the active control socket: $SOCKET"; fi
+            if { [ -S "$SOCKET" ] || [ -L "$SOCKET" ]; } && ! socket_listener_state; then
+                die "Cannot verify the owner of the active control socket: $SOCKET"
+            fi
             exit 0
         fi
+        if [ -r "$PID_FILE.host" ] && [ "$(cat "$PID_FILE.host")" != "$(current_host)" ]; then
+            die 'The control directory belongs to another node; select a node-specific CODEX_HOME before changing its service.'
+        fi
         source="$(source_bin)"
-        "$CORE_BIN" runtime-verify --source "$source" --target "$(local_current_dir)"
+        if ! "$CORE_BIN" runtime-verify --source "$source" --target "$(local_current_dir)"; then
+            if [ "$action" = verify-if-running ]; then exit 76; fi
+            exit 1
+        fi
         log "Codex runtime matches the complete source package."
         if pid="$(read_server_pid 2>/dev/null)"; then
             if ! runtime_matches_server "$pid" || ! protocol_ready; then
-                die "Control socket process or version differs from the staged runtime."
+                warn "Control socket process or version differs from the staged runtime."
+                if [ "$action" = verify-if-running ]; then exit 76; fi
+                exit 1
             fi
             log "Verified the serving app-server PID and handshake version."
         elif socket_ready; then

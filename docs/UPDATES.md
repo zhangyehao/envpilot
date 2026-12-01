@@ -97,3 +97,21 @@ PowerShell: `-Days 90 -HistoryComponent codex -Json`. History includes manual an
 Each operation has a separate record under `~/.config/envpilot/updates/history/`; 30 days is the query default, not retention. Recording begins with 0.4.4 and cannot reconstruct unrecorded older operations. Checks alone are not installation history. Updates made outside envpilot are not recorded.
 
 `updates status` reports results and the next due time. Automatic installer logs are protected at `updates/install.log`, rotated before a subsequent install once larger than 2 MiB. Structured status/history contain versions and stable error codes, never credentials, subscription URLs or raw errors.
+
+### Scheduled network and failure diagnostics
+
+Set `updates.network` to `inherit` (default, use the launching process's environment), `direct` (direct connections for update checks and children), or `proxy` (the local Mihomo HTTP proxy configured by `mihomo.proxy_port`). `ENVPILOT_UPDATE_NETWORK` overrides this field. Maintenance network checks do not start the proxy. Subscription downloads continue to use `mihomo.subscription_network`.
+
+```bash
+envpilot preflight network --json
+envpilot doctor
+envpilot updates status --json
+envpilot updates history --scope current --host current
+envpilot updates notices
+```
+
+The preflight checks GitHub API, npm and the selected Gitee release endpoints from the invoking process using the configured route. With `inherit`, a login shell can have different proxy settings from the scheduler. In `doctor`, look for “Scheduled network” to inspect observations actually made by the scheduler, their routes, time and results. Unused sources have no observations. Rate-limit retry times persist across wakes and forced checks. The Gitee source can resolve a published stable tag through the public latest-release redirect and fetch named attachments when the API is unavailable. SHA-256 verification still applies.
+
+An idle scheduled wake has its own outcome. “Last scheduled work”, per-component failure streaks, retry times and recovery timestamps are independent of empty wakes. Invalid YAML records `E_UPDATE_CONFIG_INVALID`. In that state `updates status --json` prints persisted diagnostics and exits unsuccessfully. Set `updates.notify: true` to retain up to 64 local failure/recovery notices. Interactive `doctor`, `updates status` and `plan` display unread notices once. Use `updates notices` to review them at any time.
+
+History defaults to all records. `--scope current` filters the current node/config, while `--host HOSTNAME` selects a particular node across configurations. PowerShell accepts `-HistoryScope current -HistoryHost current`. New records include the hostname and config path. Older records matching the current scope can be associated with this host. A malformed record is reported by filename on stderr and healthy records remain available.

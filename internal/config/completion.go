@@ -27,8 +27,8 @@ var commandWords = map[string]string{
 	"codex": "models remote", "codex remote": "disable enable ready reconcile repair restart stage status stop verify warm",
 	"codex models": "refresh status", "mihomo": "nodes port ports restart select start status stop test update-subscription",
 	"mihomo update-subscription": "--file --network", "--network": "auto direct proxy",
-	"shell": "install remove", "updates": "check disable enable history run status", "updates history": "--component --days --json",
-	"doctor": "--json", "preflight": "git python --json", "--lang": "auto en zh-CN", "--mode": "offline online",
+	"shell": "install remove", "updates": "check disable enable history notices run status", "updates history": "--component --days --host --scope --json",
+	"doctor": "--json", "preflight": "git network python --json", "--lang": "auto en zh-CN", "--mode": "offline online",
 }
 
 func CommandCandidates(context []string, word string, fuzzy bool) []string {

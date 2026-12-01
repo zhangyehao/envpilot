@@ -58,14 +58,18 @@ type Conda struct {
 	Prefix        string `yaml:"prefix" json:"prefix,omitempty"`
 }
 type Codex struct {
-	Remote       bool      `yaml:"remote" json:"remote"`
-	Home         string    `yaml:"home" json:"home"`
-	Runtime      string    `yaml:"runtime" json:"runtime,omitempty"`
-	ReadyTimeout int       `yaml:"ready_timeout" json:"ready_timeout"`
-	BaseURL      string    `yaml:"base_url" json:"base_url,omitempty"`
-	APIKey       Reference `yaml:"api_key" json:"api_key"`
+	Remote                     bool      `yaml:"remote" json:"remote"`
+	Home                       string    `yaml:"home" json:"home"`
+	Runtime                    string    `yaml:"runtime" json:"runtime,omitempty"`
+	ReadyTimeout               int       `yaml:"ready_timeout" json:"ready_timeout"`
+	ModelContextWindow         int       `yaml:"model_context_window" json:"model_context_window"`
+	ModelAutoCompactTokenLimit int       `yaml:"model_auto_compact_token_limit" json:"model_auto_compact_token_limit"`
+	BaseURL                    string    `yaml:"base_url" json:"base_url,omitempty"`
+	APIKey                     Reference `yaml:"api_key" json:"api_key"`
 }
 type Updates struct {
+	Notify          bool                       `yaml:"notify" json:"notify"`
+	Network         string                     `yaml:"network" json:"network"`
 	MaintenanceHost string                     `yaml:"maintenance_host" json:"maintenance_host"`
 	Policies        map[string]ComponentPolicy `yaml:"policies" json:"policies"`
 	Subscription    RefreshPolicy              `yaml:"subscription" json:"subscription"`
@@ -180,7 +184,7 @@ func Defaults() Config {
 	for _, name := range Names {
 		policies[name] = ComponentPolicy{}
 	}
-	return Config{Version: 1, Language: "auto", Install: Install{Components: []string{}, Mode: "online", Prefix: "~/software", ReleaseSource: "github"}, Shell: Shell{Enabled: true, Modules: []string{}, Paths: []string{}}, Mihomo: Mihomo{ProxyPort: 42290, APIPort: 60290, SubscriptionNetwork: "auto", Subscription: Reference{File: "~/.config/mihomo/subscription.url"}, GroupOrder: []string{}}, Conda: Conda{Distribution: "miniconda", CondarcPolicy: "preserve"}, Codex: Codex{Home: "~/.codex", ReadyTimeout: 60, APIKey: Reference{Env: "OPENAI_API_KEY"}}, Updates: Updates{Enabled: true, IntervalDays: 3, Components: append([]string{}, Names...), Envpilot: true, WindowStart: "03:00", WindowEnd: "05:00", Timezone: "Local", Policies: policies, Models: RefreshPolicy{Enabled: true, IntervalDays: 3}, Subscription: RefreshPolicy{IntervalDays: 3}}, Secrets: Reference{File: "~/.config/secrets/api.env"}, Env: map[string]string{}}
+	return Config{Version: 1, Language: "auto", Install: Install{Components: []string{}, Mode: "online", Prefix: "~/software", ReleaseSource: "github"}, Shell: Shell{Enabled: true, Modules: []string{}, Paths: []string{}}, Mihomo: Mihomo{ProxyPort: 42290, APIPort: 60290, SubscriptionNetwork: "auto", Subscription: Reference{File: "~/.config/mihomo/subscription.url"}, GroupOrder: []string{}}, Conda: Conda{Distribution: "miniconda", CondarcPolicy: "preserve"}, Codex: Codex{Home: "~/.codex", ReadyTimeout: 60, ModelContextWindow: 512000, ModelAutoCompactTokenLimit: 450000, APIKey: Reference{Env: "OPENAI_API_KEY"}}, Updates: Updates{Network: "inherit", Enabled: true, IntervalDays: 3, Components: append([]string{}, Names...), Envpilot: true, WindowStart: "03:00", WindowEnd: "05:00", Timezone: "Local", Policies: policies, Models: RefreshPolicy{Enabled: true, IntervalDays: 3}, Subscription: RefreshPolicy{IntervalDays: 3}}, Secrets: Reference{File: "~/.config/secrets/api.env"}, Env: map[string]string{}}
 }
 func Load(path string, overrides map[string]string) (Resolved, error) {
 	if path == "" {
@@ -215,6 +219,7 @@ func Load(path string, overrides map[string]string) (Resolved, error) {
 	set("ENVPILOT_GIT_DEPENDENCY_PREFIX", "git.dependency_prefix", &c.Git.DependencyPrefix)
 	set("ENVPILOT_GIT_TOOLCHAIN_BIN", "git.toolchain_bin", &c.Git.ToolchainBin)
 	set("ENVPILOT_RELEASE_SOURCE", "install.release_source", &c.Install.ReleaseSource)
+	set("ENVPILOT_UPDATE_NETWORK", "updates.network", &c.Updates.Network)
 	set("ENVPILOT_SUBSCRIPTION_NETWORK", "mihomo.subscription_network", &c.Mihomo.SubscriptionNetwork)
 	set("ENVPILOT_CONDA_DISTRIBUTION", "conda.distribution", &c.Conda.Distribution)
 	set("ENVPILOT_CONDA_CONDARC_POLICY", "conda.condarc_policy", &c.Conda.CondarcPolicy)
@@ -366,6 +371,9 @@ func Validate(c Config) error {
 	if c.Codex.ReadyTimeout < 1 || c.Codex.ReadyTimeout > 600 {
 		return fmt.Errorf("codex.ready_timeout must be between 1 and 600")
 	}
+	if c.Codex.ModelContextWindow < 1 || c.Codex.ModelAutoCompactTokenLimit < 1 || c.Codex.ModelAutoCompactTokenLimit >= c.Codex.ModelContextWindow {
+		return fmt.Errorf("codex.model_auto_compact_token_limit must be positive and below codex.model_context_window")
+	}
 	if c.Updates.IntervalDays < 1 || c.Updates.IntervalDays > 365 {
 		return fmt.Errorf("updates.interval_days must be between 1 and 365")
 	}
@@ -439,6 +447,8 @@ func (c Config) Environment() map[string]string {
 	m := map[string]string{"ENVPILOT_CONFIG_FILE": c.SourcePath, "EP_MODE": c.Install.Mode, "EP_PREFIX": Expand(c.Install.Prefix), "EP_CONDA_DISTRIBUTION": c.Conda.Distribution, "ENVPILOT_LANG": c.Language, "ENVPILOT_COMPONENTS": strings.Join(c.Install.Components, " "), "ENVPILOT_RELEASE_SOURCE": c.Install.ReleaseSource, "ENVPILOT_SHELL_ENABLED": flag(c.Shell.Enabled), "BASHRC_INIT_CONDA": flag(c.Shell.Conda), "BASHRC_AUTO_LOAD_MODULES": flag(len(c.Shell.Modules) > 0), "BASHRC_AUTO_START_MIHOMO": flag(c.Shell.AutoStartProxy), "BASHRC_AUTO_ENABLE_PROXY": flag(c.Shell.AutoEnableProxy), "BASHRC_AUTO_LOAD_SECRETS": flag(c.Shell.LoadSecrets), "BASHRC_ENABLE_HISTORY_SYNC": flag(c.Shell.HistorySync), "ENVPILOT_LEGACY_ALIASES": flag(c.Shell.LegacyAliases), "ENVPILOT_LEGACY_LOCAL": flag(c.Shell.LegacyLocal), "MIHOMO_PROXY_PORT": strconv.Itoa(c.Mihomo.ProxyPort), "MIHOMO_API_PORT": strconv.Itoa(c.Mihomo.APIPort), "BASHRC_PROXY_ENABLE_SOCKS": flag(c.Mihomo.SOCKS), "BASHRC_CONDA_PRIMARY_PREFIX": Expand(c.Conda.Prefix), "BASHRC_SECRETS_FILE": Expand(c.Secrets.File), "CODEX_HOME": Expand(c.Codex.Home), "ENVPILOT_CODEX_RUNTIME_DIR": Expand(c.Codex.Runtime), "ENVPILOT_CODEX_REMOTE_READY_TIMEOUT": strconv.Itoa(c.Codex.ReadyTimeout), "ENVPILOT_CODEX_SECRETS_FILE": Expand(c.Secrets.File), "ENVPILOT_CODEX_ENABLED": flag(c.Codex.Remote), "ENVPILOT_SUBSCRIPTION_FILE": Expand(c.Mihomo.Subscription.File), "ENVPILOT_SUBSCRIPTION_ENV": c.Mihomo.Subscription.Env, "ENVPILOT_SUBSCRIPTION_NETWORK": c.Mihomo.SubscriptionNetwork, "ENVPILOT_API_KEY_ENV": c.Codex.APIKey.Env, "ENVPILOT_API_KEY_FILE": Expand(c.Codex.APIKey.File)}
 	m["ENVPILOT_PREFER_MANAGED_TOOLS"] = strings.Join(c.Shell.PreferManaged, " ")
 	m["ENVPILOT_GIT_DEPENDENCY_PREFIX"] = Expand(c.Git.DependencyPrefix)
+	m["ENVPILOT_MODEL_CONTEXT_WINDOW"] = strconv.Itoa(c.Codex.ModelContextWindow)
+	m["ENVPILOT_MODEL_AUTO_COMPACT_TOKEN_LIMIT"] = strconv.Itoa(c.Codex.ModelAutoCompactTokenLimit)
 	m["ENVPILOT_GIT_TOOLCHAIN_BIN"] = Expand(c.Git.ToolchainBin)
 	m["ENVPILOT_GIT_BUILD_JOBS"] = ""
 	if c.Git.BuildJobs > 0 {
@@ -499,56 +509,60 @@ func Encode(c Config) ([]byte, error) {
 		}
 	}
 	comments := map[string][2]string{
-		"conda.condarc_policy":        {"preserve keeps an existing .condarc; template previews changes, backs up and replaces it.", "preserve 保留已有 .condarc；template 预览差异后备份并采用模板。"},
-		"updates.maintenance_host":    {"Host allowed to install shared tools or refresh subscriptions automatically; empty allows this node.", "允许自动更新共享安装和订阅的主机名；空值允许本节点。"},
-		"updates.policies":            {"Per-component overrides: null inherits updates.interval_days, auto_apply, window_start or window_end. Use true/false for auto_apply.", "各组件可独立覆盖天数、自动安装开关、窗口起止时间；null 继承全局设置，auto_apply 可填 true/false。"},
-		"updates.subscription":        {"Refresh the saved protected Mihomo subscription at the configured interval during Mihomo's window. Opt in explicitly.", "在 Mihomo 维护窗口内按指定天数刷新已保存的受保护订阅。enabled 为 true 时启用。"},
-		"updates.models":              {"Check model catalogs for an installed Codex at this interval (days).", "按指定间隔天数检查已安装 Codex 的模型目录。"},
-		"version":                     {"Configuration format version; not the application version.", "配置格式版本，不是软件版本。"},
-		"language":                    {"auto, en or zh-CN", "auto 自动选择、en 英文、zh-CN 简体中文。"},
-		"install.components":          {"Choose components: mihomo, git, python, conda, mamba, codex, github, tmux.", "选择安装组件：mihomo、git、python、conda、mamba、codex、github、tmux。"},
-		"install.mode":                {"Offline requires a platform package and matching component assets.", "offline 需要完整平台包和对应组件离线资源。"},
-		"install.prefix":              {"User-space installation directory.", "用户态软件安装目录。"},
-		"git.dependency_prefix":       {"Optional Git build dependencies prefix, e.g. ~/anaconda3. Empty uses host discovery.", "Git 构建依赖的可选前缀，如 ~/anaconda3。留空时自动探测。"},
-		"git.toolchain_bin":           {"Optional directory of compiler/build commands, used for manual and scheduled Git builds.", "编译器、make 等命令所在的可选目录，手动和定时构建 Git 时使用。"},
-		"git.build_jobs":              {"Parallel Git build jobs. Zero selects the installer default.", "Git 编译并行数。0 使用安装器默认值。"},
-		"install.release_source":      {"Where to download envpilot releases: github or gitee.", "envpilot 发布包来源：github 或 gitee。"},
-		"shell":                       {"Opt in to environment changes; the original profile is preserved.", "按需启用环境变化；原 profile 内容保持不变。"},
-		"shell.enabled":               {"Install a short loader in the existing profile; true/false.", "是否在原 profile 中安装短加载块；true/false。"},
-		"shell.conda":                 {"Initialize Conda in interactive shells, without activating base.", "在交互 Shell 中初始化 Conda，不自动激活 base。"},
-		"shell.modules":               {"Names passed to module load in interactive shells; [] disables it.", "交互 Shell 中传给 module load 的模块名；[] 表示不加载。"},
-		"shell.auto_start_proxy":      {"Start configured Mihomo in interactive shells; false by default.", "交互 Shell 中自动启动已配置的 Mihomo，默认 false。"},
-		"shell.auto_enable_proxy":     {"Export proxy variables only when the proxy port is listening.", "仅在代理端口就绪时导出代理环境变量。"},
-		"shell.load_secrets":          {"Load secrets.file in the shell; false limits secret exposure.", "是否向当前 Shell 加载 secrets.file；默认 false。"},
-		"shell.history_sync":          {"Synchronize interactive Bash history; false by default.", "是否同步交互 Bash 历史记录；默认 false。"},
-		"shell.legacy_aliases":        {"Add legacy shortcuts only when their names are unclaimed.", "只在名称未被占用时添加旧快捷命令。"},
-		"shell.paths":                 {"Append paths without replacing existing command priority.", "追加路径，保留原命令优先级。"},
-		"shell.prefer_managed":        {"Choose [git, python] to prefer installed managed tools; activated Python environments stay first.", "填 [git, python] 让受管工具在普通 Shell 中优先；已激活的 Python 环境仍优先。"},
-		"shell.legacy_local":          {"Load the previous user-owned shell.local interactively.", "交互时加载已有的用户自定义 shell.local。"},
-		"mihomo.subscription":         {"Choose file or env. Keep the actual subscription URL out of this YAML.", "file 或 env 二选一，实际订阅地址不写入本 YAML。"},
-		"mihomo.subscription_network": {"auto tries direct access before proxy fallback; direct/proxy selects one route.", "auto 先直连，失败再尝试代理；direct/proxy 固定使用对应通路。"},
-		"mihomo.group_order":          {"Exact group names to show first in nodes/select; other groups stay alphabetical. Missing names are ignored; [] keeps the default order.", "nodes/select 中优先显示的策略组完整名称；其余组仍按名称排序。不存在的名称会被忽略；[] 保持默认顺序。"},
-		"mihomo.proxy_port":           {"HTTP/mixed proxy port, 1-65535; must differ from api_port.", "HTTP/混合代理端口，1–65535；必须与 api_port 不同。"},
-		"mihomo.api_port":             {"Local controller API port, 1-65535.", "本地控制 API 端口，1–65535。"},
-		"mihomo.socks":                {"Also export all_proxy as SOCKS5 when enabling the proxy.", "启用代理时是否同时导出 SOCKS5 all_proxy。"},
-		"conda.distribution":          {"miniconda or anaconda; existing environments are preserved.", "miniconda 或 anaconda；保留已有环境。"},
-		"conda.prefix":                {"Optional existing Conda directory; empty means automatic discovery.", "已有 Conda 目录；留空则自动寻找。"},
-		"codex.remote":                {"Enable node-local runtime on Linux/macOS/WSL.", "在 Linux/macOS/WSL 启用节点本地运行目录。"},
-		"codex.home":                  {"Persistent configuration, auth and sessions; not the disposable runtime.", "持久保存配置、认证和会话的目录，不是可清理的运行缓存。"},
-		"codex.runtime":               {"Optional node-local cache root; empty selects a per-user/node location.", "节点本地运行缓存根目录；留空按用户/节点自动选择。"},
-		"codex.ready_timeout":         {"Protocol readiness timeout in seconds, 1-600.", "协议就绪等待秒数，1–600。"},
-		"codex.base_url":              {"Provider URL used only for a new Codex configuration; not a model catalog URL.", "仅用于新建 Codex 配置的供应商地址，不是模型目录地址。"},
-		"codex.api_key":               {"Reference an API-key environment variable or protected file.", "引用存放 API key 的环境变量或受保护文件。"},
-		"secrets":                     {"Assignment-only environment file; Unix mode 600/400, current user owner.", "仅含变量赋值的文件；Unix 权限 600/400，属于当前用户。"},
-		"updates.enabled":             {"Allow scheduled checks; register the timer with envpilot updates enable.", "允许定时检查；用 envpilot updates enable 登记定时任务。"},
-		"updates.interval_days":       {"Days between successful checks, 1-365; failures retry after one hour.", "成功检查的间隔天数，1–365；失败后 1 小时重试。"},
-		"updates.auto_apply":          {"Automatically install new stable releases; Codex restarts may interrupt tasks.", "是否自动安装新稳定版；Codex 重启可能中断任务。"},
-		"updates.components":          {"Components to check/update; only installed managed tools are updated automatically.", "需要检查/更新的组件；只自动更新已安装且受管的工具。"},
-		"updates.envpilot":            {"Check/update envpilot and copied management scripts.", "是否检查/更新 envpilot 及已复制的管理脚本。"},
-		"updates.window_start":        {"Automatic installations may start from this HH:MM (inclusive).", "允许开始自动安装的时间 HH:MM（包含此时刻）。"},
-		"updates.window_end":          {"Do not start automatic installations at/after this HH:MM; running installs may finish.", "自动安装的截止时间 HH:MM（不包含）；已开始的安装可继续完成。"},
-		"updates.timezone":            {"Local uses the machine time zone; use Asia/Shanghai for Beijing time or an IANA zone.", "Local 使用本机时区；北京时间请填 Asia/Shanghai，也可填其他 IANA 时区。"},
-		"env":                         {"Ordinary environment variables only; credentials use references above.", "只放常规环境变量；密钥使用上面的受保护引用。"},
+		"conda.condarc_policy":                 {"preserve keeps an existing .condarc; template previews changes, backs up and replaces it.", "preserve 保留已有 .condarc；template 预览差异后备份并采用模板。"},
+		"updates.notify":                       {"Save local notices on failure and recovery and show unread notices during an interactive status or plan.", "在失败和恢复时保存本地提醒，交互运行 doctor、updates status 或 plan 时显示未读提醒。"},
+		"updates.network":                      {"Maintenance connections: inherit the launcher environment, connect directly (direct), or use the configured local Mihomo (proxy).", "维护联网方式：inherit 沿用启动器环境；direct 直连；proxy 使用配置的本机 Mihomo。"},
+		"updates.maintenance_host":             {"Host allowed to install shared tools or refresh subscriptions automatically; empty allows this node.", "允许自动更新共享安装和订阅的主机名；空值允许本节点。"},
+		"updates.policies":                     {"Per-component overrides: null inherits updates.interval_days, auto_apply, window_start or window_end. Use true/false for auto_apply.", "各组件可独立覆盖天数、自动安装开关、窗口起止时间；null 继承全局设置，auto_apply 可填 true/false。"},
+		"updates.subscription":                 {"Refresh the saved protected Mihomo subscription at the configured interval during Mihomo's window. Opt in explicitly.", "在 Mihomo 维护窗口内按指定天数刷新已保存的受保护订阅。enabled 为 true 时启用。"},
+		"updates.models":                       {"Check model catalogs for an installed Codex at this interval (days).", "按指定间隔天数检查已安装 Codex 的模型目录。"},
+		"version":                              {"Configuration format version; not the application version.", "配置格式版本，不是软件版本。"},
+		"language":                             {"auto, en or zh-CN", "auto 自动选择、en 英文、zh-CN 简体中文。"},
+		"install.components":                   {"Choose components: mihomo, git, python, conda, mamba, codex, github, tmux.", "选择安装组件：mihomo、git、python、conda、mamba、codex、github、tmux。"},
+		"install.mode":                         {"Offline requires a platform package and matching component assets.", "offline 需要完整平台包和对应组件离线资源。"},
+		"install.prefix":                       {"User-space installation directory.", "用户态软件安装目录。"},
+		"git.dependency_prefix":                {"Optional Git build dependencies prefix, e.g. ~/anaconda3. Empty uses host discovery.", "Git 构建依赖的可选前缀，如 ~/anaconda3。留空时自动探测。"},
+		"git.toolchain_bin":                    {"Optional directory of compiler/build commands, used for manual and scheduled Git builds.", "编译器、make 等命令所在的可选目录，手动和定时构建 Git 时使用。"},
+		"git.build_jobs":                       {"Parallel Git build jobs. Zero selects the installer default.", "Git 编译并行数。0 使用安装器默认值。"},
+		"install.release_source":               {"Where to download envpilot releases: github or gitee.", "envpilot 发布包来源：github 或 gitee。"},
+		"shell":                                {"Opt in to environment changes; the original profile is preserved.", "按需启用环境变化；原 profile 内容保持不变。"},
+		"shell.enabled":                        {"Install a short loader in the existing profile; true/false.", "是否在原 profile 中安装短加载块；true/false。"},
+		"shell.conda":                          {"Initialize Conda in interactive shells, without activating base.", "在交互 Shell 中初始化 Conda，不自动激活 base。"},
+		"shell.modules":                        {"Names passed to module load in interactive shells; [] disables it.", "交互 Shell 中传给 module load 的模块名；[] 表示不加载。"},
+		"shell.auto_start_proxy":               {"Start configured Mihomo in interactive shells; false by default.", "交互 Shell 中自动启动已配置的 Mihomo，默认 false。"},
+		"shell.auto_enable_proxy":              {"Export proxy variables only when the proxy port is listening.", "仅在代理端口就绪时导出代理环境变量。"},
+		"shell.load_secrets":                   {"Load secrets.file in the shell; false limits secret exposure.", "是否向当前 Shell 加载 secrets.file；默认 false。"},
+		"shell.history_sync":                   {"Synchronize interactive Bash history; false by default.", "是否同步交互 Bash 历史记录；默认 false。"},
+		"shell.legacy_aliases":                 {"Add legacy shortcuts only when their names are unclaimed.", "只在名称未被占用时添加旧快捷命令。"},
+		"shell.paths":                          {"Append paths without replacing existing command priority.", "追加路径，保留原命令优先级。"},
+		"shell.prefer_managed":                 {"Choose [git, python] to prefer installed managed tools; activated Python environments stay first.", "填 [git, python] 让受管工具在普通 Shell 中优先；已激活的 Python 环境仍优先。"},
+		"shell.legacy_local":                   {"Load the previous user-owned shell.local interactively.", "交互时加载已有的用户自定义 shell.local。"},
+		"mihomo.subscription":                  {"Choose file or env. Keep the actual subscription URL out of this YAML.", "file 或 env 二选一，实际订阅地址不写入本 YAML。"},
+		"mihomo.subscription_network":          {"auto tries direct access before proxy fallback; direct/proxy selects one route.", "auto 先直连，失败再尝试代理；direct/proxy 固定使用对应通路。"},
+		"mihomo.group_order":                   {"Exact group names to show first in nodes/select; other groups stay alphabetical. Missing names are ignored; [] keeps the default order.", "nodes/select 中优先显示的策略组完整名称；其余组仍按名称排序。不存在的名称会被忽略；[] 保持默认顺序。"},
+		"mihomo.proxy_port":                    {"HTTP/mixed proxy port, 1-65535; must differ from api_port.", "HTTP/混合代理端口，1–65535；必须与 api_port 不同。"},
+		"mihomo.api_port":                      {"Local controller API port, 1-65535.", "本地控制 API 端口，1–65535。"},
+		"mihomo.socks":                         {"Also export all_proxy as SOCKS5 when enabling the proxy.", "启用代理时是否同时导出 SOCKS5 all_proxy。"},
+		"conda.distribution":                   {"miniconda or anaconda; existing environments are preserved.", "miniconda 或 anaconda；保留已有环境。"},
+		"conda.prefix":                         {"Optional existing Conda directory; empty means automatic discovery.", "已有 Conda 目录；留空则自动寻找。"},
+		"codex.remote":                         {"Enable node-local runtime on Linux/macOS/WSL.", "在 Linux/macOS/WSL 启用节点本地运行目录。"},
+		"codex.home":                           {"Persistent configuration, auth and sessions; not the disposable runtime.", "持久保存配置、认证和会话的目录，不是可清理的运行缓存。"},
+		"codex.runtime":                        {"Optional node-local cache root; empty selects a per-user/node location.", "节点本地运行缓存根目录；留空按用户/节点自动选择。"},
+		"codex.ready_timeout":                  {"Protocol readiness timeout in seconds, 1-600.", "协议就绪等待秒数，1–600。"},
+		"codex.model_context_window":           {"Context window in tokens when creating a new Codex config.toml.", "创建 Codex config.toml 时使用的上下文窗口，单位为 token。"},
+		"codex.model_auto_compact_token_limit": {"Auto-compaction threshold when creating a new Codex config.toml.", "创建 Codex config.toml 时使用的自动压缩阈值，单位为 token。"},
+		"codex.base_url":                       {"Provider URL used only for a new Codex configuration; not a model catalog URL.", "仅用于新建 Codex 配置的供应商地址，不是模型目录地址。"},
+		"codex.api_key":                        {"Reference an API-key environment variable or protected file.", "引用存放 API key 的环境变量或受保护文件。"},
+		"secrets":                              {"Assignment-only environment file; Unix mode 600/400, current user owner.", "仅含变量赋值的文件；Unix 权限 600/400，属于当前用户。"},
+		"updates.enabled":                      {"Allow scheduled checks; register the timer with envpilot updates enable.", "允许定时检查；用 envpilot updates enable 登记定时任务。"},
+		"updates.interval_days":                {"Days between successful checks, 1-365; failures retry after one hour.", "成功检查的间隔天数，1–365；失败后 1 小时重试。"},
+		"updates.auto_apply":                   {"Automatically install new stable releases; Codex restarts may interrupt tasks.", "是否自动安装新稳定版；Codex 重启可能中断任务。"},
+		"updates.components":                   {"Components to check/update; only installed managed tools are updated automatically.", "需要检查/更新的组件；只自动更新已安装且受管的工具。"},
+		"updates.envpilot":                     {"Check/update envpilot and copied management scripts.", "是否检查/更新 envpilot 及已复制的管理脚本。"},
+		"updates.window_start":                 {"Automatic installations may start from this HH:MM (inclusive).", "允许开始自动安装的时间 HH:MM（包含此时刻）。"},
+		"updates.window_end":                   {"Do not start automatic installations at/after this HH:MM; running installs may finish.", "自动安装的截止时间 HH:MM（不包含）；已开始的安装可继续完成。"},
+		"updates.timezone":                     {"Local uses the machine time zone; use Asia/Shanghai for Beijing time or an IANA zone.", "Local 使用本机时区；北京时间请填 Asia/Shanghai，也可填其他 IANA 时区。"},
+		"env":                                  {"Ordinary environment variables only; credentials use references above.", "只放常规环境变量；密钥使用上面的受保护引用。"},
 	}
 	var annotate func(*yaml.Node, string)
 	annotate = func(n *yaml.Node, prefix string) {

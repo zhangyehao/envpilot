@@ -32,6 +32,8 @@ jobs:
           CGO_ENABLED=0 go build -o bin/envpilot-core ./cmd/envpilot-core
       - name: Test maintenance transactions
         run: python -m unittest discover -s tests -p 'test_*.py'
+      - name: Verify all bundled offline cache files
+        run: python scripts/update-mihomo-cache.py --strict
       - name: Run shell tests
         run: |
           bash tests/run-tests.sh
@@ -51,12 +53,18 @@ jobs:
           echo "e8b744b03adb90b296bf632c8a29167e75ea1b9d2980e49d3dfc6e84f5dba749  $fixture/codex.tar.gz" | sha256sum -c -
           tar -xzf "$fixture/codex.tar.gz" -C "$fixture"
           rm "$fixture/codex.tar.gz"
-          bash tests/test-codex-real.sh "$fixture"
-      - name: ShellCheck
+          bash tests/test-codex-real.sh "$fixture" 0.156.0
+      - name: Verify the manifest candidate's real Codex lifecycle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/test-codex-candidate.sh
+      - name: Check shell scripts and open both bundled GeoIP databases
         run: |
           sudo apt-get update
-          sudo apt-get install -y shellcheck
+          sudo apt-get install -y shellcheck mmdb-bin
           shellcheck envpilot.sh bootstrap.sh lib/*.sh components/*.sh templates/*.sh scripts/*.sh
+          mmdblookup --file downloads/country.mmdb --ip 8.8.8.8
+          mmdblookup --file downloads/geoip.metadb --ip 8.8.8.8
 
   macos:
     runs-on: macos-latest

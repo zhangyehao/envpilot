@@ -18,8 +18,11 @@ bash "$ROOT/envpilot.sh" init --lang en
 bash "$ROOT/envpilot.sh" config validate
 translated="$(bash "$ROOT/envpilot.sh" plan --lang zh-CN)"
 case "$translated" in *配置文件*) ;; *) exit 1 ;; esac
+case "$translated" in *添加加载块*) ;; *) exit 1 ;; esac
 bash "$ROOT/envpilot.sh" apply --yes --non-interactive
 cp "$HOME/.bashrc" "$fixture/applied"
+planned="$(bash "$ROOT/envpilot.sh" plan --lang en)"
+case "$planned" in *'loader up to date'*'settings up to date'*) ;; *) exit 1 ;; esac
 bash "$ROOT/envpilot.sh" apply --yes --non-interactive
 cmp "$fixture/applied" "$HOME/.bashrc"
 actual="$(bash --noprofile --norc -c '. "$HOME/.bashrc"; original_command')"
@@ -35,6 +38,10 @@ bash "$ROOT/envpilot.sh" run -- bash -c 'exit 23' || status=$?
 printf 'version: 1\nunknown_field: true\n' > "$ENVPILOT_CONFIG_DIR/config.yaml"
 if bash "$ROOT/envpilot.sh" apply --yes --non-interactive > "$fixture/error" 2>&1; then exit 1; fi
 cmp "$original" "$HOME/.bashrc"
+preview="$(bash "$ROOT/envpilot.sh" restore "$before" --preview)"
+case "$preview" in *"$ENVPILOT_CONFIG_DIR/config.yaml"*) ;; *) exit 1 ;; esac
+bash "$ROOT/envpilot.sh" restore "$before"
+bash "$ROOT/envpilot.sh" config validate
 printf '%s' '{"author":{"id":999},"tag_name":"v0.4.0","id":123}' > "$fixture/release.json"
 [ "$(awk -v mode=release -f "$ROOT/lib/bootstrap-json.awk" "$fixture/release.json")" = 123 ]
 [ "$(awk -v mode=tag -f "$ROOT/lib/bootstrap-json.awk" "$fixture/release.json")" = v0.4.0 ]

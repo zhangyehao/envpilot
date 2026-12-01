@@ -61,7 +61,7 @@ Version 0.4.2 also handles Desktop/SSH reconnects that start a replacement durin
 Use YAML secret references for OPENAI_API_KEY; do not paste credentials into scripts, logs or repository files. Native login remains available through `codex login`. See [configuration](CONFIG.md) and [recovery](UPGRADE.md).
 
 
-## Model catalogs and idle upgrades (0.5.0)
+## Model catalogs and idle upgrades
 
 ```bash
 envpilot codex models refresh
@@ -71,6 +71,10 @@ envpilot codex remote status
 envpilot codex remote verify
 envpilot codex remote reconcile
 ```
+
+Since 0.6.0 the provider catalog reader follows `has_more` with `last_id` using the `after` parameter, and `next_cursor` using `cursor`. It combines and deduplicates complete pages from the configured endpoint. A failed page, repeated cursor or unavailable continuation keeps the previous successful catalog.
+
+Scheduled Codex checks also detect upgrades made by an external installer. When automatic installation is enabled, an idle running server switches to the persistent CLI during the configured window. On shared homes, only the maintenance host updates the persistent installation. Each participating node checks its own serving process and can switch it when its control socket belongs to that node. Deliberately stopped services stay stopped.
 
 Refresh reads the default provider selected by `$CODEX_HOME/config.toml` and requests model IDs from its `base_url/models`. It also runs `codex debug models --bundled` and pages the selected app-server's `model/list` with hidden entries included. Each source records its own status and last successful observation. A failed check retains the last successful list. A repeat observation with the same results is silent. Status reads the saved observation for this host and Codex home. A provider may list an ID before the CLI offers matching metadata. The control socket column shows the actual service catalog when Desktop uses a different launch profile. Configure scheduled checks under `updates.models`. No model catalog override is created.
 

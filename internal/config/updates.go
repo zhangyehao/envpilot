@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -51,6 +52,10 @@ func LockedCommand(args []string) error {
 }
 
 type UpdateResult struct {
+	RetryAt             time.Time `json:"retry_at,omitempty"`
+	FailedSource        string    `json:"failed_source,omitempty"`
+	ConsecutiveFailures int       `json:"consecutive_failures,omitempty"`
+	LastRecovery        time.Time `json:"last_recovery,omitempty"`
 	LastUpstreamSuccess time.Time `json:"last_upstream_success"`
 	PendingSwitch       bool      `json:"pending_switch,omitempty"`
 	LastAttempt         time.Time `json:"last_attempt"`
@@ -112,12 +117,16 @@ func newerVersion(latest, installed string) bool {
 
 // Metadata checks are bounded separately from package downloads. No provider
 // credentials or GitHub tokens are attached to these public requests.
-func fetchUpdateJSON(url string, dst any) error {
+func fetchUpdateJSON(endpoint string, dst any) error {
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		return fmt.Errorf("E_UPDATE_URL")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	client := &http.Client{Timeout: 8 * time.Second}
+	client := maintenanceClient(8 * time.Second)
 	for attempt := 0; attempt < 3; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+		req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
 		if err != nil {
 			return err
 		}
@@ -135,16 +144,14 @@ func fetchUpdateJSON(url string, dst any) error {
 				return json.Unmarshal(b, dst)
 			}
 			retry = resp.StatusCode == 429 || resp.StatusCode == 502 || resp.StatusCode == 503 || resp.StatusCode == 504 || resp.StatusCode == 500
-			err = fmt.Errorf("E_UPDATE_HTTP_%d", resp.StatusCode)
-			if after := resp.Header.Get("Retry-After"); after != "" {
-				if n, e := strconv.Atoi(after); e == nil && n >= 0 {
-					delay = time.Duration(n) * time.Second
-				} else if at, e := http.ParseTime(after); e == nil {
-					delay = time.Until(at)
-				}
+			e := responseError(resp, parsed.Hostname(), time.Now())
+			err = e
+			if !e.RetryAt.IsZero() {
+				delay = time.Until(e.RetryAt)
 			}
 			_ = resp.Body.Close()
 		} else {
+			err = &upstreamError{Code: networkErrorCode(err), Host: parsed.Hostname()}
 			retry = true
 		}
 		if !retry || attempt == 2 || delay > 8*time.Second {
@@ -152,7 +159,7 @@ func fetchUpdateJSON(url string, dst any) error {
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return &upstreamError{Code: "E_UPDATE_TIMEOUT", Host: parsed.Hostname()}
 		case <-time.After(max(delay, 0)):
 		}
 	}
@@ -175,22 +182,8 @@ func latestUpdate(c Config, component string) (string, error) {
 		}
 		return data.Version, nil
 	}
-	url := "https://api.github.com/repos/zhangyehao/envpilot/releases/latest"
-	if c.Install.ReleaseSource == "gitee" {
-		url = "https://gitee.com/api/v5/repos/zhangyehao0422/envpilot/releases/latest"
-	}
-	var data struct {
-		Tag        string `json:"tag_name"`
-		Draft      bool   `json:"draft"`
-		Prerelease bool   `json:"prerelease"`
-	}
-	if err := fetchUpdateJSON(url, &data); err != nil {
-		return "", err
-	}
-	if data.Draft || data.Prerelease || !stableVersion.MatchString(data.Tag) {
-		return "", fmt.Errorf("E_UPDATE_RELEASE")
-	}
-	return strings.TrimPrefix(data.Tag, "v"), nil
+	release, err := envpilotRelease(c.Install.ReleaseSource)
+	return strings.TrimPrefix(release.Tag, "v"), err
 }
 
 func installedUpdate(c Config, root, component string) (string, error) {

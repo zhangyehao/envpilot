@@ -1,0 +1,371 @@
+#!/usr/bin/env python3
+"""Plan, resume and verify the Gitee mirror of the latest stable GitHub release."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+from http_utils import fetch_json, request
+from release_layout import asset_names
+
+GITHUB = "https://api.github.com/repos/zhangyehao/envpilot"
+GITEE = "https://gitee.com/api/v5/repos/zhangyehao0422/envpilot"
+MIRROR = "https://gitee.com/zhangyehao0422/envpilot"
+ORIGIN = "https://github.com/zhangyehao/envpilot"
+ROOT = Path(__file__).resolve().parents[1]
+STABLE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
+NAME = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_+.\-]*$")
+DIGEST = re.compile(r"^sha256:[a-f0-9]{64}$")
+MIB = 1024 ** 2
+
+
+def version(tag):
+    match = STABLE.fullmatch(tag)
+    if not match:
+        raise ValueError(f"Invalid stable tag {tag!r}")
+    return tuple(map(int, match.groups()))
+
+
+def gh_release(tag):
+    release = fetch_json(f"{GITHUB}/releases/tags/{urllib.parse.quote(tag, safe='')}")
+    if release["tag_name"] != tag or release["draft"]:
+        raise ValueError("GitHub release is not published at the requested tag")
+    return release
+
+
+def by_name(assets):
+    result = {}
+    for asset in assets:
+        name = asset["name"]
+        if not NAME.fullmatch(name) or name in result or asset["size"] <= 0:
+            raise ValueError(f"Invalid or duplicate release attachment: {name!r}")
+        result[name] = asset
+    return result
+
+
+def public_bytes(url, expected, output=None):
+    if not DIGEST.fullmatch(expected.get("digest") or ""):
+        raise ValueError(f"No published SHA-256 for {expected['name']}")
+    digest = hashlib.sha256()
+    size = 0
+    with request(url, timeout=100) as response:
+        while chunk := response.read(1 << 20):
+            digest.update(chunk)
+            size += len(chunk)
+            if size > expected["size"]:
+                raise ValueError(f"Unexpected download size for {expected['name']}")
+            if output is not None:
+                output.write(chunk)
+    if size != expected["size"] or "sha256:" + digest.hexdigest() != expected["digest"]:
+        raise ValueError(f"Download size or SHA-256 mismatch for {expected['name']}")
+
+
+def attachment_url(site, tag, name):
+    return f"{site}/releases/download/{urllib.parse.quote(tag, safe='')}/{urllib.parse.quote(name, safe='')}"
+
+
+def download_release(tag, assets, directory):
+    directory.mkdir()
+    for name, asset in assets.items():
+        with (directory / name).open("wb") as output:
+            public_bytes(attachment_url(ORIGIN, tag, name), asset, output)
+    expected = {k: a["digest"][7:] for k, a in assets.items() if k != "SHA256SUMS"}
+    sums = {}
+    for row in (directory / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+        digest, name = row.split()
+        if name in sums:
+            raise ValueError("Duplicate SHA256SUMS entry")
+        sums[name] = digest
+    if sums != expected or f"envpilot-{tag[1:]}-linux-amd64.tar.gz" not in expected:
+        raise ValueError("SHA256SUMS and GitHub's release asset inventory disagree")
+
+
+def pages(path):
+    page = 1
+    while True:
+        rows = fetch_json(f"{GITEE}/{path}?per_page=100&page={page}")
+        if not isinstance(rows, list):
+            raise ValueError("Unexpected public Gitee listing")
+        yield from rows
+        if len(rows) < 100:
+            return
+        page += 1
+
+
+def mirror_inventory():
+    releases = {}
+    for release in pages("releases"):
+        tag = release["tag_name"]
+        if tag in releases:
+            raise ValueError("Duplicate Gitee release tag")
+        # The attachment API omits Gitee's automatically generated source archives.
+        files = by_name(pages(f"releases/{int(release['id'])}/attach_files"))
+        releases[tag] = (release, files)
+    return releases
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class QuotaFull(RuntimeError):
+    pass
+
+
+def mutation(method, path, fields=None, upload=None):
+    token = os.environ.get("GITEE_RELEASE_TOKEN", "")
+    if not token:
+        raise RuntimeError("Set repository secret GITEE_RELEASE_TOKEN with write access to the Gitee mirror")
+    fields = dict(fields or {})
+    headers = {"Authorization": "Bearer " + token, "User-Agent": "envpilot-release"}
+    data = None
+    if upload is not None:
+        boundary = "envpilot" + uuid.uuid4().hex
+        header = (f'--{boundary}\r\nContent-Disposition: form-data; name="access_token"\r\n\r\n{token}\r\n'
+                  f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{upload.name}"\r\n'
+                  'Content-Type: application/octet-stream\r\n\r\n')
+        data = header.encode() + upload.read_bytes() + f"\r\n--{boundary}--\r\n".encode()
+        headers["Content-Type"] = "multipart/form-data; boundary=" + boundary
+    elif fields:
+        fields["access_token"] = token
+        data = urllib.parse.urlencode(fields).encode()
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
+    url = f"{GITEE}/{path}"
+    if method == "DELETE":
+        # Gitee v5 declares access_token as a query parameter for attachment DELETE.
+        # Only send it to the fixed HTTPS API origin; never redirect or print the URL.
+        url += "?" + urllib.parse.urlencode({"access_token": token})
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        # An upload or deletion may have succeeded even on a lost response.
+        # Let the next invocation reconcile it from the remote inventory.
+        with urllib.request.build_opener(NoRedirect()).open(req, timeout=180) as response:
+            payload = response.read()
+            return json.loads(payload) if payload.strip() else None
+    except urllib.error.HTTPError as exc:
+        body = exc.read(4096).decode("utf-8", "replace").lower()
+        if upload is not None and exc.code in (400, 403, 413, 422) and any(
+                msg in body for msg in ("附件总容量", "附件总大小", "仓库附件容量", "total attachment size", "attachment storage quota")):
+            raise QuotaFull("Gitee reports insufficient repository attachment capacity") from None
+        raise RuntimeError(f"Gitee {method} {path} returned HTTP {exc.code}; rerun to resume") from None
+    except (OSError, TimeoutError) as exc:
+        raise RuntimeError(f"Gitee {method} {path}: {type(exc).__name__}; rerun to resume") from None
+
+
+def prepare_cleanup(releases, target):
+    deletions = []
+    for tag, (release, files) in releases.items():
+        if tag == target or not files:
+            continue
+        if STABLE.fullmatch(tag) and version(tag) >= version(target):
+            raise ValueError("Refusing to clean attachments belonging to a newer stable version")
+        official = by_name(gh_release(tag)["assets"])
+        for name, file in files.items():
+            asset = official.get(name)
+            if not asset or asset["size"] != file["size"]:
+                raise ValueError(f"No equivalent GitHub attachment: {tag}/{name}")
+            print(f"Checking recovery copy of {tag}/{name}", flush=True)
+            public_bytes(attachment_url(ORIGIN, tag, name), asset)
+            public_bytes(attachment_url(MIRROR, tag, name), asset)
+            deletions.append((int(release["id"]), int(file["id"])))
+    return deletions
+
+
+def cleanup(releases, target, release, marker):
+    # Verify *every* old file at both sites before the first deletion.
+    items = prepare_cleanup(releases, target)
+    assert_latest(target)  # Checking large recovery copies can span a new release.
+    if marker not in (release.get("body") or ""):
+        body = (release.get("body") or "") + "\n\n" + marker
+        mutation("PATCH", f"releases/{int(release['id'])}", {
+            "tag_name": target, "name": release["name"], "body": body, "prerelease": "false"})
+    for release_id, asset_id in items:
+        mutation("DELETE", f"releases/{release_id}/attach_files/{asset_id}")
+
+
+def finish_cleanup(target, marker):
+    # Fetch fresh notes so completing an interrupted run preserves the maintainer's edits.
+    row = fetch_json(f"{GITEE}/releases/tags/{target}")
+    body = row.get("body") or ""
+    if marker in body:
+        mutation("PATCH", f"releases/{int(row['id'])}", {
+            "tag_name": target, "name": row["name"], "body": body.replace("\n\n" + marker, "").replace(marker, ""),
+            "prerelease": "false"})
+
+
+def storage_plan(releases, target, assets, quota):
+    existing = releases.get(target, ({}, {}))[1]
+    unknown = set(existing) - set(assets)
+    if unknown:
+        raise ValueError(f"Unexpected existing attachments for {target}: {sorted(unknown)}")
+    used = sum(a["size"] for _, files in releases.values() for a in files.values())
+    missing = [name for name in assets if name not in existing]
+    required = sum(assets[name]["size"] for name in missing)
+    if sum(a["size"] for a in assets.values()) > quota:
+        raise ValueError("The new version alone exceeds the configured Gitee capacity")
+    return used, required, missing
+
+
+def git(*args, env=None):
+    return subprocess.check_output(["git", *args], cwd=ROOT, env=env, text=True).strip()
+
+
+def ensure_refs(tag, directory, apply):
+    tracked = ["refs/heads/main", f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"]
+    def refs(url):
+        return {ref: value for line in git("ls-remote", url + ".git", *tracked).splitlines()
+                for value, ref in [line.split()]}
+    primary = refs(ORIGIN)
+    mirror = refs(MIRROR)
+    if "refs/heads/main" not in primary or f"refs/tags/{tag}" not in primary:
+        raise ValueError("Missing published GitHub main or release tag")
+    if git("rev-parse", tracked[1]) != primary[tracked[1]]:
+        raise ValueError("Local immutable tag does not match GitHub")
+    if mirror.get(tracked[1], primary[tracked[1]]) != primary[tracked[1]]:
+        raise ValueError("Existing Gitee release tag differs from GitHub")
+    if mirror == primary:
+        return
+    if not apply:
+        raise ValueError("Gitee main/tag references differ from GitHub")
+    askpass = directory / "askpass.sh"
+    askpass.write_text('#!/bin/sh\ncase "$1" in *sername*) echo "${GITEE_RELEASE_USER:-zhangyehao0422}" ;; *) echo "$GITEE_RELEASE_TOKEN" ;; esac\n')
+    askpass.chmod(0o700)
+    git("fetch", ORIGIN + ".git", "refs/heads/main")
+    if git("rev-parse", "FETCH_HEAD") != primary[tracked[0]]:
+        raise ValueError("GitHub main changed during the release; rerun")
+    auth = dict(os.environ, GIT_ASKPASS=str(askpass), GIT_TERMINAL_PROMPT="0")
+    git("-c", "credential.helper=", "push", "--atomic", MIRROR + ".git",
+        f"{primary[tracked[0]]}:{tracked[0]}", f"{tracked[1]}:{tracked[1]}", env=auth)
+    if refs(MIRROR) != primary:
+        raise ValueError("Published Gitee main/tag differ from GitHub")
+
+
+def previous_release(tag):
+    candidates = []
+    page = 1
+    while True:
+        rs = fetch_json(f"{GITHUB}/releases?per_page=100&page={page}")
+        for r in rs:
+            t = r["tag_name"]
+            if not r["draft"] and not r["prerelease"] and STABLE.fullmatch(t) and version(t) < version(tag):
+                candidates.append((version(t), t))
+        if len(rs) < 100:
+            break
+        page += 1
+    return max(candidates)[1] if candidates else None
+
+
+def assert_latest(tag):
+    if fetch_json(f"{GITHUB}/releases/latest")["tag_name"] != tag:
+        raise ValueError("Only GitHub's latest stable release may replace the Gitee mirror")
+
+
+def mirror(tag, mode, quota):
+    version(tag)
+    release = gh_release(tag)
+    if release["prerelease"]:
+        raise ValueError("Expected a stable release")
+    assets = by_name(release["assets"])
+    if set(assets) != asset_names(tag[1:]):
+        raise ValueError("GitHub's published attachments differ from the supported release matrix")
+    inventory = mirror_inventory()
+    used, required, missing = storage_plan(inventory, tag, assets, quota)
+    existing, uploaded = inventory.get(tag, ({}, {}))
+    marker = f"<!-- envpilot latest-only {tag} -->"
+    prune = used + required > quota or marker in (existing.get("body") or "")
+    print(f"{tag}: release attachments use {used} bytes, {required} bytes to upload, "
+          f"configured capacity {quota} bytes; {len(missing)} missing files; "
+          f"remove older uploaded attachments: {prune}", flush=True)
+    if mode == "plan":
+        return
+    apply = mode == "apply"
+    if apply and not os.environ.get("GITEE_RELEASE_TOKEN"):
+        raise RuntimeError("Configure repository secret GITEE_RELEASE_TOKEN to publish the Gitee mirror")
+    assert_latest(tag)
+    with tempfile.TemporaryDirectory(prefix="envpilot-mirror-") as work:
+        directory = Path(work)
+        ensure_refs(tag, directory, apply)
+        payload = directory / "release"
+        download_release(tag, assets, payload)
+        if not apply and (not existing or missing):
+            raise RuntimeError("Gitee release or attachments are incomplete")
+        if existing and existing.get("prerelease"):
+            raise ValueError("The existing Gitee release is a prerelease")
+        if not existing:
+            existing = mutation("POST", "releases", {
+                "tag_name": tag, "name": release["name"] or tag, "body": release["body"] or tag,
+                "target_commitish": git("rev-parse", f"{tag}^{{}}"), "prerelease": "false"})
+            if existing["tag_name"] != tag:
+                raise ValueError("Unexpected Gitee release identity")
+        # Refuse to touch older uploads when the target already contains mismatching bytes.
+        for name in uploaded:
+            public_bytes(attachment_url(MIRROR, tag, name), assets[name])
+        if apply and prune:
+            assert_latest(tag)
+            cleanup(inventory, tag, existing, marker)
+        for name in sorted(missing, key=lambda n: (n == "SHA256SUMS", n)):
+            print(f"Uploading {name}", flush=True)
+            path = f"releases/{int(existing['id'])}/attach_files"
+            try:
+                mutation("POST", path, upload=payload / name)
+            except QuotaFull:
+                if prune:
+                    raise
+                assert_latest(tag)
+                cleanup(inventory, tag, existing, marker)
+                prune = True
+                mutation("POST", path, upload=payload / name)
+        final = mirror_inventory()
+        if set(final[tag][1]) != set(assets):
+            raise RuntimeError("Gitee asset names differ from GitHub")
+        if prune and any(files for t, (_, files) in final.items() if t != tag):
+            raise RuntimeError("Old uploaded attachments remain after latest-only retention")
+        if prune:
+            for old_tag, (old_release, _) in inventory.items():
+                if old_tag == tag:
+                    continue
+                retained = final[old_tag][0]
+                if any(old_release.get(key) != retained.get(key) for key in ("id", "name", "tag_name", "body")):
+                    raise RuntimeError(f"Historical release metadata changed at {old_tag}")
+        for name, asset in assets.items():
+            public_bytes(attachment_url(MIRROR, tag, name), asset)
+            print(f"Verified at both sites: {name}", flush=True)
+        prior = previous_release(tag)
+        if prior:
+            name = f"envpilot-{prior[1:]}-linux-amd64.tar.gz"
+            asset = by_name(gh_release(prior)["assets"])[name]
+            old = directory / name
+            with old.open("wb") as out:
+                public_bytes(attachment_url(ORIGIN, prior, name), asset, out)
+            for source in ("github", "gitee"):
+                child_env = {k: v for k, v in os.environ.items() if k not in
+                             ("GH_TOKEN", "GITHUB_TOKEN", "GITEE_RELEASE_TOKEN", "GIT_ASKPASS")}
+                subprocess.run(["bash", str(ROOT / "scripts/test-published-upgrade.sh"),
+                                str(old), prior, tag, source], env=child_env, check=True)
+        if apply and prune:
+            finish_cleanup(tag, marker)
+        print(f"Mirror verified: {tag}, {len(assets)} assets, {sum(a['size'] for a in assets.values())} bytes.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("tag")
+    parser.add_argument("--mode", choices=("plan", "apply", "verify"), default="plan")
+    parser.add_argument("--quota", type=int, default=int(os.environ.get("GITEE_ATTACHMENT_LIMIT_BYTES") or (1 << 30)))
+    options = parser.parse_args()
+    try:
+        mirror(options.tag, options.mode, options.quota)
+    except (RuntimeError, ValueError, OSError, KeyError, subprocess.CalledProcessError) as exc:
+        sys.exit(f"Mirror failed: {exc}")

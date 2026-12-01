@@ -20,6 +20,10 @@ envpilot codex remote repair    # 强制重建并重启
 
 0.5.0 起，可以在同一张报告中比较配置文件所选供应商、Codex 二进制内置目录和当前节点控制 socket 的实际模型列表。
 
+0.6.0 起，供应商返回 `has_more` 和 `last_id` 时，envpilot 使用 `after` 请求下一页。返回 `next_cursor` 时使用 `cursor`。所有页面成功后才合并、去重并保存。某页失败、游标重复或缺少续页信息时，继续保留上次成功的目录。
+
+定时检查也能识别其他安装器更新的 Codex。启用 Codex 自动安装后，服务会在配置的安装窗口内等到空闲再切换。共享 Home 的持久安装由维护节点更新。每个已登记节点可以校验自己的运行服务，并切换归属明确的本节点实例。用户已主动停止的服务保持停止。
+
 ```bash
 envpilot codex models refresh
 envpilot codex models status

@@ -15,7 +15,9 @@ envpilot mihomo select
 envpilot mihomo status
 ```
 
-Without arguments, `select` lists manual-selection groups and their choices, then prompts for a number. A successful subscription update restarts a previously running proxy and restores valid selections. A stopped proxy stays stopped; use `start` afterward. Switching a node alone does not require updating the subscription or restarting.
+Without arguments, `select` lists the manual-selection groups and asks for a group and node number. A changed subscription restarts a previously running proxy and restores valid selections. When the validated configuration is byte-identical after local port settings are applied, the existing PID and connections stay in place and update history records `unchanged`. A stopped proxy stays stopped. Use `start` to start it.
+
+On Linux with a shared home, running `update-subscription` also compares the current node’s running configuration. If another node has already updated the shared file, it restarts the stale local proxy with that file and preserves the shared copy.
 
 | Command | Purpose |
 | --- | --- |

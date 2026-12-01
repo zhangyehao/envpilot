@@ -6,7 +6,7 @@ binary="${1:?usage: test-codex-real.sh /absolute/path/to/package-or-codex}"
 fixture="$(mktemp -d /tmp/ep-real.XXXXXX)"
 export HOME="$fixture/home" CODEX_HOME="$fixture/home/.codex"
 export XDG_CONFIG_HOME="$fixture/config" XDG_STATE_HOME="$fixture/state" XDG_RUNTIME_DIR="$fixture/runtime"
-export ENVPILOT_CORE="$ROOT/bin/envpilot-core" ENVPILOT_CODEX_SOURCE_BIN="$fixture/source"
+export ENVPILOT_CORE="${ENVPILOT_TEST_REAL_CORE:-$ROOT/bin/envpilot-core}" ENVPILOT_CODEX_SOURCE_BIN="$fixture/source"
 export ENVPILOT_CODEX_RUNTIME_DIR="$fixture/cache" ENVPILOT_CODEX_REMOTE_READY_TIMEOUT=15
 export ENVPILOT_CONFIG_DIR="$fixture/envpilot" ENVPILOT_LANG=en ENVPILOT_CODEX_LOAD_SECRETS=0
 unset OPENAI_API_KEY OPENAI_BASE_URL
@@ -24,6 +24,10 @@ external=""
 desktop_pid_file="$fixture/desktop.pid"
 trap 'bash "$manager" stop >/dev/null 2>&1 || true; for child in "$external" "$(cat "$desktop_pid_file" 2>/dev/null || true)"; do if [ -n "$child" ]; then kill "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true; fi; done; rm -rf "$fixture"' EXIT
 version="$("$ENVPILOT_CODEX_SOURCE_BIN/codex" --version | awk '{print $2}')"
+if [ -n "${2:-}" ] && [ "$version" != "$2" ]; then
+    echo "Expected Codex $2, received $version" >&2
+    exit 1
+fi
 socket="$CODEX_HOME/app-server-control/app-server-control.sock"
 pid_file="$CODEX_HOME/app-server-control/envpilot-app-server.pid"
 echo "[TEST] real Codex $version: external instance, ready, restart and stop -> ready"

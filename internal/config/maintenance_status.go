@@ -17,11 +17,15 @@ import (
 )
 
 type schedulerStatus struct {
-	Backend      string    `json:"backend"`
-	Registration string    `json:"registration"`
-	TriggerState string    `json:"trigger_state"`
-	LastTrigger  time.Time `json:"last_trigger"`
-	LastOutcome  string    `json:"last_outcome,omitempty"`
+	Backend            string    `json:"backend"`
+	Registration       string    `json:"registration"`
+	TriggerState       string    `json:"trigger_state"`
+	LastTrigger        time.Time `json:"last_trigger"`
+	LastOutcome        string    `json:"last_outcome,omitempty"`
+	LastWork           time.Time `json:"last_work"`
+	LastWorkOutcome    string    `json:"last_work_outcome,omitempty"`
+	ConfigInvalidSince time.Time `json:"config_invalid_since,omitempty"`
+	ConfigRecovered    time.Time `json:"config_recovered,omitempty"`
 }
 
 // The marker previously written by updates enable is only a hint. Query the live
@@ -123,6 +127,8 @@ func inspectScheduler(path string, now time.Time) schedulerStatus {
 		if json.Unmarshal(b, &beat) == nil {
 			s.LastTrigger = beat.At
 			s.LastOutcome = beat.Outcome
+			s.LastWork, s.LastWorkOutcome = beat.WorkAt, beat.WorkOutcome
+			s.ConfigInvalidSince, s.ConfigRecovered = beat.ConfigInvalidSince, beat.ConfigRecovered
 		}
 	}
 	if !s.LastTrigger.IsZero() {
@@ -238,11 +244,12 @@ func refreshScheduleLauncher(path string) error {
 
 type maintenanceReport struct {
 	UpdateState
-	Policy           Updates         `json:"policy"`
-	Host             string          `json:"host"`
-	MaintenanceOwner bool            `json:"maintenance_owner"`
-	Scheduler        schedulerStatus `json:"scheduler"`
-	NextWindow       time.Time       `json:"next_window"`
+	Policy           Updates             `json:"policy"`
+	Host             string              `json:"host"`
+	MaintenanceOwner bool                `json:"maintenance_owner"`
+	Scheduler        schedulerStatus     `json:"scheduler"`
+	NextWindow       time.Time           `json:"next_window"`
+	Network          []sourceObservation `json:"scheduled_network,omitempty"`
 }
 
 func firstInstallationWindow(c Config, host string, now time.Time) time.Time {
@@ -274,7 +281,16 @@ func printMaintenance(c Config, path, format string, state UpdateState) error {
 	}
 	now := time.Now()
 	host, _ := os.Hostname()
-	report := maintenanceReport{state, c.Updates, host, maintenanceOwner(c.Updates.MaintenanceHost, host), inspectScheduler(path, now), firstInstallationWindow(c, host, now)}
+	report := maintenanceReport{UpdateState: state, Policy: c.Updates, Host: host, MaintenanceOwner: maintenanceOwner(c.Updates.MaintenanceHost, host), Scheduler: inspectScheduler(path, now), NextWindow: firstInstallationWindow(c, host, now)}
+	observations, err := readScheduledNetwork(path)
+	if err != nil {
+		return err
+	}
+	for _, name := range []string{"api.github.com", "registry.npmjs.org", "gitee.com"} {
+		if v, ok := observations[name]; ok {
+			report.Network = append(report.Network, v)
+		}
+	}
 	if format == "json" {
 		b, e := SafeJSON(report)
 		if e == nil {
@@ -319,6 +335,8 @@ func printMaintenance(c Config, path, format string, state UpdateState) error {
 			outcome = "正常"
 		case "running":
 			outcome = "进行中"
+		case "idle":
+			outcome = "已唤醒，本次无到期任务"
 		case "disabled":
 			outcome = "已禁用"
 		case "config_changed":
@@ -326,10 +344,23 @@ func printMaintenance(c Config, path, format string, state UpdateState) error {
 		}
 	}
 	fmt.Printf("%s: %s %s | %s: %s (%s) %s\n", tr("Scheduler", "定时任务"), s.Backend, reg, tr("Last scheduled trigger", "上次定时触发"), updateTime(s.LastTrigger), trigger, outcome)
-	if s.Registration != "registered" {
+	if !s.LastWork.IsZero() {
+		fmt.Printf("%s: %s %s\n", tr("Last scheduled work", "最近实际维护"), updateTime(s.LastWork), s.LastWorkOutcome)
+	}
+	if !s.ConfigRecovered.IsZero() {
+		fmt.Printf("%s: %s\n", tr("Configuration recovered", "配置恢复时间"), updateTime(s.ConfigRecovered))
+	}
+	if s.Registration != "registered" && s.Registration != "registered_hourly" {
 		fmt.Println(tr("Register or repair: envpilot updates enable", "登记或修复：envpilot updates enable"))
 	}
 	fmt.Printf("%s: %s / %s\n", tr("Last check / next check", "上次检查 / 下次检查"), updateTime(state.LastAttempt), updateTime(state.NextCheck))
+	for _, source := range report.Network {
+		fmt.Printf("%s %s: %s (%s) %s", tr("Scheduled network", "定时任务联网"), source.Source, source.Status, source.Route, updateTime(source.Checked))
+		if !source.RetryAt.IsZero() {
+			fmt.Printf(" | %s %s", tr("retry", "下次重试"), updateTime(source.RetryAt))
+		}
+		fmt.Println()
+	}
 	results := map[string]UpdateResult{}
 	for _, v := range state.Results {
 		results[v.Component] = v
@@ -342,7 +373,7 @@ func printMaintenance(c Config, path, format string, state UpdateState) error {
 			label = "never"
 		}
 		if IsChinese(c.Language) {
-			labels := map[string]string{"never": "尚未执行", "current": "已是当前稳定版或更高版本", "available": "有新版本", "updated": "已更新", "failed": "失败", "not_installed": "未安装", "unmanaged_version": "非稳定版", "compatible": "保留兼容版本", "external": "外部安装", "checked": "已检查", "refreshed": "已刷新", "deferred": "切换已延后", "other_host": "在维护节点执行"}
+			labels := map[string]string{"never": "尚未执行", "current": "已是当前稳定版或更高版本", "available": "有新版本", "updated": "已更新", "failed": "失败", "not_installed": "未安装", "unmanaged_version": "非稳定版", "compatible": "保留兼容版本", "external": "外部安装", "checked": "已检查", "refreshed": "已刷新", "unchanged": "内容未变", "deferred": "切换已延后", "other_host": "在维护节点执行"}
 			if value, ok := labels[label]; ok {
 				label = value
 			}
@@ -350,6 +381,11 @@ func printMaintenance(c Config, path, format string, state UpdateState) error {
 		versions := v.Installed
 		if v.Latest != "" {
 			versions += " → " + v.Latest
+		}
+		if v.ConsecutiveFailures > 0 {
+			fmt.Printf("  %s %s: %d | %s %s | %s %s\n", name, tr("consecutive failures", "连续失败"), v.ConsecutiveFailures, tr("source", "来源"), v.FailedSource, tr("retry", "下次重试"), updateTime(v.NextCheck))
+		} else if !v.LastRecovery.IsZero() {
+			fmt.Printf("  %s %s: %s\n", name, tr("last recovered", "最近恢复"), updateTime(v.LastRecovery))
 		}
 		settings := fmt.Sprintf("%d%s %s", p.IntervalDays, tr("d", "天"), tr("check", "检查"))
 		if p.AutoApply {
@@ -371,7 +407,9 @@ func UpdatesCommand(c Config, root, path, action, format string, overrides map[s
 		}
 		return printMaintenance(c, path, format, state)
 	case "check", "run", "tick":
-		beat := scheduledTrigger{At: time.Now().UTC(), Outcome: "running"}
+		restoreRoute := maintenanceRoute(c)
+		defer restoreRoute()
+		beat := scheduledTrigger{At: time.Now().UTC(), Outcome: "running", Notify: &c.Updates.Notify}
 		if action == "tick" {
 			oldPath := os.Getenv("PATH")
 			if err := os.Setenv("PATH", scheduledPath(oldPath, c.Shell.Paths)); err != nil {
@@ -388,6 +426,11 @@ func UpdatesCommand(c Config, root, path, action, format string, overrides map[s
 			u := defaultUpdateRunner()
 			u.verifyConfig = currentPolicyGuard(c, path, overrides)
 			state, e = u.run(c, root, path, action == "check")
+			if action == "tick" && !state.LastAttempt.Before(beat.At) {
+				if networkErr := recordScheduledNetwork(c, path, beat.At, state); e == nil && networkErr != nil {
+					return networkErr
+				}
+			}
 			return e
 		})
 		if errors.Is(err, errUpdateConfigChanged) {
@@ -417,7 +460,24 @@ func UpdatesCommand(c Config, root, path, action, format string, overrides map[s
 			case !c.Updates.Enabled:
 				beat.Outcome = "disabled"
 			case beat.Outcome == "running":
-				beat.Outcome = "ok"
+				beat.Outcome = "idle"
+				if !state.LastAttempt.Before(beat.At) {
+					beat.Outcome = "ok"
+				}
+			}
+			if beat.Outcome == "ok" || beat.Outcome == "E_UPDATE_FAILED" || beat.Outcome == "E_UPDATE_OFFLINE" {
+				beat.WorkAt, beat.WorkOutcome = beat.At, beat.Outcome
+			}
+			for _, r := range state.Results {
+				if r.LastAttempt.Before(beat.At) {
+					continue
+				}
+				if r.Status == "failed" && r.ConsecutiveFailures == 1 {
+					beat.newNotices = append(beat.newNotices, maintenanceNotice{At: r.LastAttempt, Component: r.Component, Status: r.ErrorCode})
+				}
+				if !r.LastRecovery.IsZero() && r.LastRecovery.Equal(r.LastAttempt) {
+					beat.newNotices = append(beat.newNotices, maintenanceNotice{At: r.LastAttempt, Component: r.Component, Status: "recovered"})
+				}
 			}
 			if saveErr := beat.save(path); err == nil {
 				err = saveErr
@@ -430,13 +490,47 @@ func UpdatesCommand(c Config, root, path, action, format string, overrides map[s
 		}
 		return err
 	default:
-		return fmt.Errorf("use envpilot updates check|run|status|history|enable|disable")
+		return fmt.Errorf("use envpilot updates check|run|status|history|notices|enable|disable")
 	}
 }
 
 type scheduledTrigger struct {
-	At      time.Time `json:"at"`
-	Outcome string    `json:"outcome"`
+	Notify             *bool               `json:"notify,omitempty"`
+	LastNotice         uint64              `json:"last_notice,omitempty"`
+	Notices            []maintenanceNotice `json:"notices,omitempty"`
+	newNotices         []maintenanceNotice
+	At                 time.Time `json:"at"`
+	Outcome            string    `json:"outcome"`
+	WorkAt             time.Time `json:"work_at,omitempty"`
+	WorkOutcome        string    `json:"work_outcome,omitempty"`
+	ConfigInvalidSince time.Time `json:"config_invalid_since,omitempty"`
+	ConfigRecovered    time.Time `json:"config_recovered,omitempty"`
+}
+
+// Invalid YAML prevents the normal command from loading its policy. Record a
+// scheduled wake using the selected path only; never echo a sensitive scalar.
+func InvalidMaintenanceConfig(path, action, format, lang string) error {
+	if action == "tick" {
+		b := scheduledTrigger{At: time.Now().UTC(), Outcome: "E_UPDATE_CONFIG_INVALID"}
+		if err := b.save(path); err != nil {
+			return err
+		}
+	} else if action == "status" {
+		s := inspectScheduler(path, time.Now())
+		state, err := readUpdateState(path)
+		if err != nil {
+			return err
+		}
+		if format == "json" {
+			err = json.NewEncoder(os.Stdout).Encode(map[string]any{"config_error": "E_UPDATE_CONFIG_INVALID", "scheduler": s, "results": state.Results})
+			if err != nil {
+				return err
+			}
+		} else {
+			fmt.Printf("%s: E_UPDATE_CONFIG_INVALID | %s: %s %s | %s: %s %s\n", Text(lang, "Configuration", "配置"), Text(lang, "Last scheduled trigger", "上次定时触发"), updateTime(s.LastTrigger), s.LastOutcome, Text(lang, "Last scheduled work", "最近实际维护"), updateTime(s.LastWork), s.LastWorkOutcome)
+		}
+	}
+	return errUpdateConfigInvalid
 }
 
 func (b scheduledTrigger) save(path string) error {
@@ -463,8 +557,38 @@ func (b scheduledTrigger) save(path string) error {
 	defer unlockUpdateFile(lock)
 	if previous, err := os.ReadFile(file); err == nil {
 		var stored scheduledTrigger
-		if json.Unmarshal(previous, &stored) == nil && stored.At.After(b.At) {
-			return nil
+		if err := json.Unmarshal(previous, &stored); err != nil {
+			return fmt.Errorf("E_UPDATE_TRIGGER_STATE")
+		}
+		b.Notices, b.LastNotice = stored.Notices, stored.LastNotice
+		if b.Notify == nil || stored.At.After(b.At) {
+			b.Notify = stored.Notify
+		}
+		if stored.WorkAt.After(b.WorkAt) {
+			b.WorkAt, b.WorkOutcome = stored.WorkAt, stored.WorkOutcome
+		}
+		if stored.At.After(b.At) {
+			// A busy wake can be newer than the active job. Preserve the latest
+			// wake while recording the finished job independently.
+			b.At, b.Outcome = stored.At, stored.Outcome
+		}
+		b.ConfigInvalidSince, b.ConfigRecovered = stored.ConfigInvalidSince, stored.ConfigRecovered
+	}
+	if b.Outcome == "E_UPDATE_CONFIG_INVALID" && b.ConfigInvalidSince.IsZero() {
+		b.ConfigInvalidSince = b.At
+		b.newNotices = append(b.newNotices, maintenanceNotice{At: b.At, Component: "config", Status: b.Outcome})
+	} else if b.Outcome != "E_UPDATE_CONFIG_INVALID" && b.Outcome != "running" && b.Outcome != "E_UPDATE_BUSY" && !b.ConfigInvalidSince.IsZero() {
+		b.ConfigInvalidSince, b.ConfigRecovered = time.Time{}, b.At
+		b.newNotices = append(b.newNotices, maintenanceNotice{At: b.At, Component: "config", Status: "recovered"})
+	}
+	if b.Notify != nil && *b.Notify {
+		for _, n := range b.newNotices {
+			b.LastNotice++
+			n.ID = b.LastNotice
+			b.Notices = append(b.Notices, n)
+		}
+		if len(b.Notices) > 64 {
+			b.Notices = b.Notices[len(b.Notices)-64:]
 		}
 	}
 	data, err := json.Marshal(b)

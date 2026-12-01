@@ -63,13 +63,16 @@ func TestMaintenanceRechecksSavedPolicyBeforeStartingWork(t *testing.T) {
 					return "1.0.0", nil
 				},
 				apply: func(_ Config, _, _, n string) error { actions = append(actions, n); return nil },
-				task:  func(_ Config, _, _, n string) error { actions = append(actions, n); return nil },
+				task: func(_ Config, _, _, n string) error {
+					if n != "codex-verify" {
+						actions = append(actions, n)
+					}
+					return nil
+				},
 			}
 			_, err = u.run(cfg.Config, ".", path, false)
-			for _, n := range actions {
-				if n != "codex-reconcile" || !tc.duringProbe {
-					t.Fatalf("started stale work: %v", actions)
-				}
+			if len(actions) != 0 {
+				t.Fatalf("started stale work: %v", actions)
 			}
 			if !changed || !errors.Is(err, tc.wantErr) {
 				t.Fatalf("saved=%v err=%v", changed, err)
