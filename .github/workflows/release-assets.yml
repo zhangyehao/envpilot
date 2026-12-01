@@ -91,13 +91,20 @@ jobs:
           files: dist/*
           fail_on_unmatched_files: true
           overwrite_files: false
-  mirror:
+  local-mirror-instructions:
     needs: [resolve, package]
     if: >-
       !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.latest == 'true' &&
       (needs.package.result == 'success' || needs.resolve.outputs.published == 'true')
-    uses: ./.github/workflows/mirror-release.yml
-    with:
-      tag: ${{ needs.resolve.outputs.tag }}
-    secrets:
-      GITEE_RELEASE_TOKEN: ${{ secrets.GITEE_RELEASE_TOKEN }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Show local upload and verification steps
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          {
+            printf '## GitHub release %s is published\n\n' "$TAG"
+            printf 'Upload the release attachments from your signed-in local browser to Gitee. '
+            printf 'For automated publication with local Gitee credentials, run `python scripts/mirror-release.py %s --mode apply` on your computer.\n\n' "$TAG"
+            printf 'After the Gitee upload is complete, start the read-only verification with `gh workflow run mirror-release.yml -f tag=%s`.\n' "$TAG"
+          } >> "$GITHUB_STEP_SUMMARY"

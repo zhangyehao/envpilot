@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -139,6 +140,83 @@ class MirrorTests(unittest.TestCase):
                 with self.assertRaises(outcome):
                     mirror.upload_asset(self.target, 12, Path(self.good["name"]), self.good)
                 self.assertEqual(post_call.call_count, attempts)
+
+    def test_parallel_upload_limit_and_checksum_last(self):
+        names = ["a", "b", "c", "d", "e", "SHA256SUMS"]
+        started = []
+        done = []
+        active = 0
+        peak = 0
+        gate = threading.Barrier(3, timeout=5)
+        lock = threading.Lock()
+        def upload(tag, release, file, asset):
+            nonlocal active, peak
+            with lock:
+                started.append(file.name)
+                active += 1
+                peak = max(active, peak)
+                if file.name == "SHA256SUMS":
+                    self.assertEqual(set(done), set(names[:-1]))
+            if file.name in ("a", "b", "c"):
+                gate.wait()
+            with lock:
+                active -= 1
+                done.append(file.name)
+        with patch.object(mirror, "upload_asset", side_effect=upload):
+            mirror.upload_missing(self.target, 12, Path("."), dict.fromkeys(names), names, 3)
+        self.assertEqual(peak, 3)
+        self.assertCountEqual(started, names)
+        self.assertEqual(done[-1], "SHA256SUMS")
+
+    def test_quota_drains_peers_and_rechecks_before_resuming(self):
+        names = ["a", "b", "c", "d", "SHA256SUMS"]
+        assets = {n: dict(self.good, name=n) for n in names}
+        peers_may_finish = threading.Event()
+        completed = set()
+        attempts = []
+        checks = []
+        cleaned = []
+        lock = threading.Lock()
+        real_wait = mirror.wait
+        def wait_for_peers(pending, return_when):
+            done, pending = real_wait(pending, return_when=return_when)
+            if any(isinstance(f.exception(), mirror.QuotaFull) for f in done):
+                peers_may_finish.set()
+            return done, pending
+        def upload(tag, release, file, asset):
+            with lock:
+                attempts.append(file.name)
+            if not cleaned and file.name == "a":
+                raise mirror.QuotaFull("quota")
+            if not cleaned and file.name in ("b", "c"):
+                self.assertTrue(peers_may_finish.wait(5))
+            with lock:
+                completed.add(file.name)
+        def inventory():
+            self.assertEqual(completed, {"b", "c"})
+            return {self.target: (self.release, {n: assets[n] for n in completed})}
+        def cleanup(*unused):
+            self.assertCountEqual(checks, ["b", "c"])
+            cleaned.append(True)
+        with patch.object(mirror, "upload_asset", side_effect=upload), patch.object(mirror, "wait", side_effect=wait_for_peers), \
+             patch.object(mirror, "mirror_inventory", side_effect=inventory), patch.object(mirror, "assert_latest"), \
+             patch.object(mirror, "public_bytes", side_effect=lambda url, a: checks.append(a["name"])), \
+             patch.object(mirror, "cleanup", side_effect=cleanup):
+            self.assertTrue(mirror.publish_missing(self.target, self.release, Path("."), assets, names, 1000, False, "marker", 3))
+        self.assertEqual(cleaned, [True])
+        self.assertCountEqual(attempts, ["a", *names])
+        self.assertEqual(attempts[-1], "SHA256SUMS")
+
+    def test_size_or_digest_failure_stops_resume_without_cleanup_or_overwrite(self):
+        assets = {"a": dict(self.good, name="a")}
+        inventory = {self.target: (self.release, assets)}
+        with patch.object(mirror, "upload_missing", side_effect=mirror.QuotaFull("quota")) as wave, \
+             patch.object(mirror, "mirror_inventory", return_value=inventory), patch.object(mirror, "assert_latest"), \
+             patch.object(mirror, "public_bytes", side_effect=ValueError("mismatch")), patch.object(mirror, "cleanup") as cleanup:
+            with self.assertRaisesRegex(ValueError, "mismatch"):
+                mirror.publish_missing(self.target, self.release, Path("."), assets, ["a"], 1000, False, "marker", 3)
+            self.assertEqual(wave.call_count, 1)
+            cleanup.assert_not_called()
 
     def test_cleanup_never_removes_target_or_newer_stable_release(self):
         target = {self.target: (self.release, {"old.zip": self.good})}

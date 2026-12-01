@@ -60,6 +60,20 @@ grep -Fq 'body_path: ${{ steps.metadata.outputs.notes }}' "$ROOT/.github/workflo
 grep -Fq 'generate_release_notes: ${{ !steps.metadata.outputs.notes }}' "$ROOT/.github/workflows/release-assets.yml"
 grep -Fq 'overwrite_files: false' "$ROOT/.github/workflows/release-assets.yml"
 grep -q 'refs/tags/' "$ROOT/.github/workflows/release-assets.yml"
+# The publisher only prints instructions; Gitee verification starts after a local upload.
+mirror_workflow="$ROOT/.github/workflows/mirror-release.yml"
+release_workflow="$ROOT/.github/workflows/release-assets.yml"
+grep -Fq 'gh workflow run mirror-release.yml -f tag=' "$release_workflow"
+events="$(awk '/^on:$/ { triggers=1; next } triggers && /^[^ ]/ { exit } triggers && /^  [^ ]/ { print $1 }' "$mirror_workflow")"
+test "$events" = 'workflow_dispatch:'
+grep -Fq 'contents: read' "$mirror_workflow"
+grep -Fq 'persist-credentials: false' "$mirror_workflow"
+grep -Fq 'python scripts/mirror-release.py "$TAG" --mode verify' "$mirror_workflow"
+if grep -Eq 'workflow_call:|workflow_run:|repository_dispatch:|contents: write|secrets[.:]|--mode (apply|plan)|inputs\.mode' "$mirror_workflow" ||
+   grep -Eq 'uses:.*mirror-release\.yml|GITEE_RELEASE_TOKEN' "$release_workflow"; then
+    echo '[FAIL] Gitee upload must remain local and Actions verification must be dispatched explicitly.' >&2
+    exit 1
+fi
 grep -q 'scripts/\*.sh' "$ROOT/.github/workflows/test.yml"
 grep -q 'actions/checkout@v7' "$ROOT/.github/workflows/update-manifests.yml"
 grep -q 'scripts/update-manifests.py --check' "$ROOT/.github/workflows/update-manifests.yml"

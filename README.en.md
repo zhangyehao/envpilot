@@ -199,6 +199,6 @@ Slashes mean alternative subcommands; choose one when running. See [command guid
 
 [Shell integration](docs/SHELL-CONFIG.md) · [Upgrade/recovery](docs/UPGRADE.md) · [Updates/history](docs/UPDATES.md) · [Architecture](docs/ARCHITECTURE.md) · [Extending](docs/EXTENDING.md) · [Operations](docs/ENVPILOT-SKILL.md) · [Changelog](CHANGELOG.md).
 
-`main` contains integrated work. Immutable tags identify releases. Automation branches carry recurring update PRs and may be recreated after merging; fully merged development branches can be removed. GitHub/Gitee mirror code and tags. Platform packages require actual attachments/checksums; use GitHub Release while Gitee attachments remain incomplete.
+`main` contains integrated work. Release tags identify published versions. Automation branches carry recurring update PRs and may be recreated after merging. Maintainers upload release attachments to Gitee from their own machine. GitHub Actions verifies public downloads and upgrades from both sites after upload. See the [release memo](docs/ENVPILOT-SKILL.md#publishing-gitee-from-the-maintainers-machine).
 
 License: MIT.

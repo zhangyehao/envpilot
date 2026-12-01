@@ -49,7 +49,13 @@ When the host cannot download, import a protected complete Clash YAML with `envp
 
 Verify Bash, PowerShell, Go, Python, ShellCheck and workflow checks. Publish only verified immutable tags, source/platform packages and checksums. Confirm matching GitHub/Gitee remote refs and actual Actions/Release results. The maintenance GitHub App is repository-scoped; credentials belong only in protected local storage and repository Secrets.
 
-The tag workflow takes the bilingual release body from CHANGELOG.md. The repository's GITEE_RELEASE_TOKEN Actions secret authorizes mirror publication. Use the mirror-release workflow's plan, apply and verify modes for quota inspection, resumable publication and public download/upgrade verification. The GITEE_ATTACHMENT_LIMIT_BYTES repository variable can specify the total bytes available for release attachments when other repository attachments consume quota. If space is insufficient, verify every older uploaded attachment against its published GitHub recovery copy, then remove the older Gitee uploads. Keep the latest release payload, all historical release records and tags, generated source archives and all GitHub files. Verify both release channels by upgrading a real previous-version Linux platform install in a fresh HOME.
+### Publishing Gitee from the maintainer's machine
+
+Upload Gitee release attachments from the maintainer's machine. GitHub Actions builds the GitHub release and only reads Gitee for verification. Gitee's force-sync button handles Git refs. A working tag or generated source archive does not establish that the platform packages are available.
+
+Download the official GitHub assets, verify their SHA-256, sync the Git refs, then batch-upload the missing files from the signed-in Gitee release editor. The local mirror script is an alternative when the maintainer has a local Gitee API credential. When capacity is insufficient, verify the historical recovery copies, then remove older uploaded attachments. Preserve historical notes, tags, automatic source archives and all GitHub assets.
+
+After publication, dispatch `gh workflow run mirror-release.yml -f tag=vX.Y.Z` for read-only comparison of the refs, downloads and real previous-version self-updates. See the [maintainer commands](OPERATIONS.zh-CN.md#发布和-gitee-附件额度).
 
 ## Scheduled maintenance (0.4.4)
 
