@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import nullcontext
 import hashlib
 import http.client
 import json
@@ -58,21 +59,93 @@ def by_name(assets):
     return result
 
 
-def public_bytes(url, expected, output=None):
-    if not DIGEST.fullmatch(expected.get("digest") or ""):
-        raise ValueError(f"No published SHA-256 for {expected['name']}")
+class ReadbackFailure(ValueError):
+    """A publicly served body or signed redirect can be retried from the origin."""
+
+
+def read_public_attempt(url, expected, output):
+    try:
+        response = request(url, timeout=100)
+    except urllib.error.HTTPError as exc:
+        # Storage can reject an expired signed redirect. Always resolve a fresh
+        # redirect from the release URL, never retry or print the signed URL.
+        host = urllib.parse.urlsplit(exc.geturl()).hostname
+        exc.close()
+        message = f"HTTP {exc.code} from {host}"
+        if exc.code in (400, 401, 403, 410) and host != urllib.parse.urlsplit(url).hostname:
+            raise ReadbackFailure(message) from None
+        raise RuntimeError(f"{expected['name']}: {message}") from None
+    except (OSError, http.client.HTTPException) as exc:
+        raise RuntimeError(f"{expected['name']}: request to {urllib.parse.urlsplit(url).hostname} failed ({type(exc).__name__})") from None
+
     digest = hashlib.sha256()
     size = 0
-    with request(url, timeout=100) as response:
-        while chunk := response.read(1 << 20):
-            digest.update(chunk)
+    reason = ""
+    with response:
+        headers = getattr(response, "headers", {})
+        media = headers.get("Content-Type", "").split(";")[0].strip().lower()
+        # Filter response metadata: a signed redirect URL and arbitrary header
+        # parameters can contain credentials. Record only the serving host, a
+        # bounded decimal length and recognized public media types.
+        host = urllib.parse.urlsplit(response.geturl() if hasattr(response, "geturl") else url).hostname
+        length = headers.get("Content-Length", "").strip()
+        if not re.fullmatch(r"[0-9]{1,20}", length):
+            length = "unknown"
+        recognized = ("application/octet-stream", "application/gzip", "application/x-gzip",
+                      "application/x-tar", "application/zip", "application/x-zip-compressed",
+                      "text/plain", "text/html", "application/xhtml+xml", "application/xml",
+                      "text/xml", "application/json")
+        kind = media if media in recognized else "unspecified"
+        status = getattr(response, "status", None) or 200
+        while size <= expected["size"]:
+            try:
+                chunk = response.read(min(MIB, expected["size"] - size + 1))
+            except (OSError, http.client.HTTPException) as exc:
+                reason = f"interrupted ({type(exc).__name__})"
+                break
+            if not chunk:
+                break
+            if size == 0 and chunk[:128].lstrip().lower().startswith((b"<!doctype html", b"<html")):
+                kind = "HTML"
             size += len(chunk)
-            if size > expected["size"]:
-                raise ValueError(f"Unexpected download size for {expected['name']}")
+            digest.update(chunk)
             if output is not None:
                 output.write(chunk)
-    if size != expected["size"] or "sha256:" + digest.hexdigest() != expected["digest"]:
-        raise ValueError(f"Download size or SHA-256 mismatch for {expected['name']}")
+    actual = "sha256:" + digest.hexdigest()
+    if reason or size != expected["size"] or actual != expected["digest"]:
+        raise ReadbackFailure(
+            f"{reason or 'size or SHA-256 mismatch'}; HTTP {status} from {host}, "
+            f"{kind}, Content-Length={length}; "
+            f"read {size}/{expected['size']} bytes, received {actual}, expected {expected['digest']}")
+
+
+def public_bytes(url, expected, destination=None):
+    if not DIGEST.fullmatch(expected.get("digest") or ""):
+        raise ValueError(f"No published SHA-256 for {expected['name']}")
+    source = urllib.parse.urlsplit(url)
+    label = f"{source.hostname}/{expected['name']}"
+    # Keep incomplete attempts private. An existing destination is replaced
+    # only after both size and hash match, on the same filesystem.
+    staging = tempfile.TemporaryDirectory(dir=destination.parent) if destination is not None else nullcontext()
+    with staging as directory:
+        candidate = Path(directory) / "download" if directory is not None else None
+        attempt_url = url
+        for attempt in range(1, 4):
+            try:
+                with candidate.open("wb") if candidate is not None else nullcontext() as output:
+                    read_public_attempt(attempt_url, expected, output)
+            except ReadbackFailure as exc:
+                message = f"{label} (attempt {attempt}/3): {exc}"
+                if attempt == 3:
+                    raise ValueError(message) from None
+                print(f"{message}; retrying from the public release URL", file=sys.stderr, flush=True)
+                time.sleep(2 ** (attempt - 1))
+                if source.hostname in ("gitee.com", "github.com") and not source.query:
+                    attempt_url = source._replace(query="envpilot_retry=" + uuid.uuid4().hex).geturl()
+                continue
+            if candidate is not None:
+                candidate.replace(destination)
+            return
 
 
 def attachment_url(site, tag, name):
@@ -82,8 +155,7 @@ def attachment_url(site, tag, name):
 def download_release(tag, assets, directory):
     directory.mkdir()
     for name, asset in assets.items():
-        with (directory / name).open("wb") as output:
-            public_bytes(attachment_url(ORIGIN, tag, name), asset, output)
+        public_bytes(attachment_url(ORIGIN, tag, name), asset, directory / name)
     expected = {k: a["digest"][7:] for k, a in assets.items() if k != "SHA256SUMS"}
     sums = {}
     for row in (directory / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
@@ -459,7 +531,8 @@ def mirror(tag, mode, quota, workers=3):
             cleanup(inventory, tag, existing, marker)
         if apply and missing:
             prune = publish_missing(tag, existing, payload, assets, missing, quota, prune, marker, workers)
-        final = mirror_inventory()
+        # Verify has made no writes; the public downloads below still check every asset.
+        final = mirror_inventory() if apply else inventory
         if set(final[tag][1]) != set(assets):
             raise RuntimeError("Gitee asset names differ from GitHub")
         if prune and any(files for t, (_, files) in final.items() if t != tag):
@@ -483,8 +556,7 @@ def mirror(tag, mode, quota, workers=3):
             name = f"envpilot-{prior[1:]}-linux-amd64.tar.gz"
             asset = by_name(gh_release(prior)["assets"])[name]
             old = directory / name
-            with old.open("wb") as out:
-                public_bytes(attachment_url(ORIGIN, prior, name), asset, out)
+            public_bytes(attachment_url(ORIGIN, prior, name), asset, old)
             for source in ("github", "gitee"):
                 child_env = {k: v for k, v in os.environ.items() if k not in
                              ("GH_TOKEN", "GITHUB_TOKEN", "GITEE_RELEASE_TOKEN", "GIT_ASKPASS")}

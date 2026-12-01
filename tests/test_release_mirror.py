@@ -1,4 +1,6 @@
+from contextlib import redirect_stderr
 import hashlib
+import http.client
 import importlib.util
 import io
 import json
@@ -6,6 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+import urllib.error
 import unittest
 from unittest.mock import patch
 
@@ -82,11 +85,78 @@ class MirrorTests(unittest.TestCase):
                     mirror.cleanup(self.old, self.target, self.release, "marker")
                 mutate.assert_not_called()
 
-    def test_public_readback_requires_hash_and_size(self):
-        with patch.object(mirror, "request", side_effect=lambda *a, **k: io.BytesIO(self.data)):
-            mirror.public_bytes("https://example.invalid", self.good)
-            with self.assertRaisesRegex(ValueError, "mismatch"):
-                mirror.public_bytes("https://example.invalid", dict(self.good, digest="sha256:" + "a" * 64))
+    def test_public_readback_recovers_from_error_page_short_body_and_interruption(self):
+        class Interrupted(io.BytesIO):
+            def read(self, n):
+                if self.tell():
+                    raise http.client.IncompleteRead(b"private")
+                return super().read(3)
+        url = mirror.attachment_url(mirror.MIRROR, self.target, self.good["name"])
+        for bad, detail in ((io.BytesIO(b"<html>signed-secret</html>"), "HTML"),
+                            (io.BytesIO(self.data[:3]), "read 3/8"),
+                            (Interrupted(self.data), "interrupted (IncompleteRead)")):
+            attempts = []
+            bad.headers = {"Content-Length": "private-credential"}
+            with self.subTest(detail=detail), tempfile.TemporaryDirectory() as tmp:
+                target = Path(tmp) / self.good["name"]
+                target.write_bytes(b"previous")
+                def fetch(location, **kwargs):
+                    attempts.append(location)
+                    self.assertEqual(target.read_bytes(), b"previous")
+                    return bad if len(attempts) == 1 else io.BytesIO(self.data)
+                log = io.StringIO()
+                with patch.object(mirror, "request", side_effect=fetch), patch.object(mirror.time, "sleep"), redirect_stderr(log):
+                    mirror.public_bytes(url, self.good, target)
+                self.assertEqual(attempts[0], url)
+                self.assertTrue(attempts[1].startswith(url + "?envpilot_retry="))
+                self.assertIn(detail, log.getvalue())
+                self.assertNotIn("signed-secret", log.getvalue())
+                self.assertIn("Content-Length=unknown", log.getvalue())
+                self.assertNotIn("private-credential", log.getvalue())
+                self.assertEqual(target.read_bytes(), self.data)
+                self.assertEqual(list(Path(tmp).iterdir()), [target])
+
+    def test_public_readback_persistent_corruption_preserves_destination(self):
+        url = mirror.attachment_url(mirror.MIRROR, self.target, self.good["name"])
+        corrupt = b"wrong!!!"
+        def response(*args, **kwargs):
+            stream = io.BytesIO(corrupt)
+            stream.headers = {"Content-Type": "application/gzip; private-parameter", "Content-Length": "8"}
+            stream.geturl = lambda: "https://cdn.example/private-path?sig=private-query"
+            return stream
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "existing"
+            target.write_bytes(b"previous")
+            with patch.object(mirror, "request", side_effect=response) as fetch, \
+                    patch.object(mirror.time, "sleep"), redirect_stderr(io.StringIO()), self.assertRaises(ValueError) as err:
+                mirror.public_bytes(url, self.good, target)
+            self.assertEqual(fetch.call_count, 3)
+            self.assertIn("attempt 3/3", str(err.exception))
+            self.assertIn("HTTP 200 from cdn.example, application/gzip, Content-Length=8", str(err.exception))
+            self.assertNotIn("private-", str(err.exception))
+            self.assertIn("read 8/8", str(err.exception))
+            self.assertIn(hashlib.sha256(corrupt).hexdigest(), str(err.exception))
+            self.assertIn(self.good["digest"], str(err.exception))
+            self.assertEqual(target.read_bytes(), b"previous")
+            self.assertEqual(list(Path(tmp).iterdir()), [target])
+
+    def test_signed_redirect_errors_never_disclose_urls_or_bodies(self):
+        url = mirror.attachment_url(mirror.MIRROR, self.target, self.good["name"])
+        expired = urllib.error.HTTPError("https://cdn.example/secret?sig=private-signature", 403,
+                                         "private-reason", {}, io.BytesIO(b"private-error"))
+        log = io.StringIO()
+        with patch.object(mirror, "request", side_effect=[expired, io.BytesIO(self.data)]) as fetch, \
+                patch.object(mirror.time, "sleep"), redirect_stderr(log):
+            mirror.public_bytes(url, self.good)
+        self.assertEqual(fetch.call_count, 2)
+        self.assertIn("HTTP 403 from cdn.example", log.getvalue())
+        self.assertNotIn("private-", log.getvalue())
+        missing = urllib.error.HTTPError(url + "?token=private-key", 404, "private-reason", {}, io.BytesIO())
+        with patch.object(mirror, "request", side_effect=missing) as fetch, self.assertRaises(RuntimeError) as err:
+            mirror.public_bytes(url, self.good)
+        self.assertEqual(fetch.call_count, 1)
+        self.assertIn("404", str(err.exception))
+        self.assertNotIn("private-", str(err.exception))
 
     def test_slow_upload_timeout_and_transport_diagnostics(self):
         self.assertGreaterEqual(mirror.upload_timeout(12 * mirror.MIB), 500)

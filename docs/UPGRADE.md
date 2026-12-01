@@ -18,6 +18,8 @@ Manual `install`, `update` and `apply` operations record their ordered stages. A
 
 When upgrading a 0.5.1 platform package, the previous updater finishes writing the actual result to history first. The next command that loads the new configuration fills in the missing YAML fields. Run `envpilot config validate` to complete this step and `envpilot updates history --component envpilot` to check the version change.
 
+If a **0.5.1 platform installation** using Gitee reports `403 Rate Limit Exceeded`, Gitee has rate-limited your network's anonymous release API requests. Follow “Upgrade using a platform package” below with the Gitee download URL to verify and install 0.6.0, then register the command using your existing configuration. Version 0.6.0 can query the public release page when the API is rate-limited.
+
 ## Complete configuration in 0.5.0
 
 `init` writes all editable fields and their documentation to the main YAML. A Git or platform-package self-update runs the new entrypoint, snapshots the existing file and fills missing fields. After pulling source manually, run `envpilot apply-shell` for the same migration. To preview and apply it separately:
