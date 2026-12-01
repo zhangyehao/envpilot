@@ -131,6 +131,12 @@ func run(args []string) error {
 		}
 		return err
 	}
+	if cmd == "codex-lifecycle-lock" {
+		if len(rest) != 1 {
+			return fmt.Errorf("codex-lifecycle-lock requires a timeout in seconds")
+		}
+		return config.LockCodexLifecycle(rest[0])
+	}
 	if cmd == "message" {
 		if lang == "" {
 			lang = os.Getenv("ENVPILOT_LANG")

@@ -98,12 +98,42 @@ rm -f "$pid_file" "$pid_file.identity"
 bash "$manager" stop
 ! ENVPILOT_CODEX_REMOTE_QUIET=1 bash "$manager" running
 # Two simultaneous requests serialize and leave one healthy instance.
-bash "$manager" ready &
+export FAKE_CODEX_STARTS="$fixture/starts"
+"$ENVPILOT_TEST_PYTHON" - "$CODEX_HOME/app-server-control/.envpilot-app-server-start.lock.flock" "$fixture" <<'PY' &
+import fcntl, pathlib, sys, time
+gate = pathlib.Path(sys.argv[2])
+with open(sys.argv[1], "a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    (gate / "lock-held").touch()
+    for _ in range(100):
+        if (gate / "unlock").exists():
+            break
+        time.sleep(0.05)
+PY
+gate_pid=$!
+for attempt in {1..100}; do [ -e "$fixture/lock-held" ] && break; sleep 0.05; done
+[ -e "$fixture/lock-held" ]
+bash "$manager" ready >"$fixture/ready-first.log" 2>&1 &
 first=$!
-bash "$manager" ready &
+bash "$manager" ready >"$fixture/ready-second.log" 2>&1 &
 second=$!
+sleep 0.4
+[ ! -e "$FAKE_CODEX_STARTS" ]
+touch "$fixture/unlock"
+wait "$gate_pid"
 wait "$first"
 wait "$second"
+[ "$(wc -l < "$FAKE_CODEX_STARTS")" -eq 1 ] || { cat "$fixture"/ready-*.log >&2; exit 1; }
+[ "$(cat "$FAKE_CODEX_STARTS")" = "$(cat "$pid_file")" ]
+unset FAKE_CODEX_STARTS
+assert_no_daemon_lock_fd() {
+    local pid fd lock="$CODEX_HOME/app-server-control/.envpilot-app-server-start.lock.flock"
+    pid="$(cat "$pid_file")"
+    for fd in "/proc/$pid"/fd/*; do
+        [ "$(readlink "$fd" 2>/dev/null || true)" != "$lock" ] || { echo "Daemon inherited lifecycle lock" >&2; return 1; }
+    done
+}
+assert_no_daemon_lock_fd
 bash "$manager" running
 echo '[TEST] updates invalidate runtime and restart repairs a corrupt cache'
 before="$(cat "$pid_file")"
@@ -235,6 +265,7 @@ exec -a codex "$ENVPILOT_TEST_PYTHON" "$ENVPILOT_TEST_SERVER" app-server --liste
 EOF
 chmod 700 "$source_dir/codex"
 bash "$manager" ready
+assert_no_daemon_lock_fd
 bash "$manager" restart
 bash "$manager" stop
 grep -q '^start$' "$FAKE_NATIVE_STATE.calls"
