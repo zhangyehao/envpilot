@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -124,6 +126,58 @@ class QuotaFull(RuntimeError):
     pass
 
 
+class UploadFailure(RuntimeError):
+    def __init__(self, message, retryable=True, retry_after=0):
+        super().__init__(message)
+        self.retryable = retryable
+        self.retry_after = retry_after
+
+
+class UploadTransportError(OSError):
+    def __init__(self, phase, error):
+        kind = "timeout" if isinstance(error, TimeoutError) else type(error).__name__
+        super().__init__(f"{phase}: {kind}")
+
+
+class UploadConnection(http.client.HTTPSConnection):
+    def connect(self):
+        transfer_timeout = self.timeout
+        self.timeout = min(30, transfer_timeout)
+        try:
+            super().connect()
+        except OSError as exc:
+            raise UploadTransportError("connecting", exc) from None
+        finally:
+            self.timeout = transfer_timeout
+        self.sock.settimeout(transfer_timeout)
+
+    def send(self, data):
+        try:
+            super().send(data)
+        except UploadTransportError:
+            raise
+        except OSError as exc:
+            raise UploadTransportError("sending upload", exc) from None
+
+    def getresponse(self):
+        try:
+            if self.sock is not None:
+                self.sock.settimeout(180)
+            return super().getresponse()
+        except (OSError, http.client.HTTPException) as exc:
+            raise UploadTransportError("waiting for upload confirmation", exc) from None
+
+
+class UploadHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(UploadConnection, req, context=self._context)
+
+
+def upload_timeout(size):
+    # Allow a slow 32 KiB/s international uplink plus two minutes of margin.
+    return max(420, min(2400, 120 + (size + 32767) // 32768))
+
+
 def mutation(method, path, fields=None, upload=None):
     token = os.environ.get("GITEE_RELEASE_TOKEN", "")
     if not token:
@@ -149,9 +203,12 @@ def mutation(method, path, fields=None, upload=None):
         url += "?" + urllib.parse.urlencode({"access_token": token})
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        # An upload or deletion may have succeeded even on a lost response.
-        # Let the next invocation reconcile it from the remote inventory.
-        with urllib.request.build_opener(NoRedirect()).open(req, timeout=180) as response:
+        handlers = [NoRedirect()]
+        timeout = 180
+        if upload is not None:
+            handlers.append(UploadHandler())
+            timeout = upload_timeout(upload.stat().st_size)
+        with urllib.request.build_opener(*handlers).open(req, timeout=timeout) as response:
             payload = response.read()
             return json.loads(payload) if payload.strip() else None
     except urllib.error.HTTPError as exc:
@@ -159,9 +216,43 @@ def mutation(method, path, fields=None, upload=None):
         if upload is not None and exc.code in (400, 403, 413, 422) and any(
                 msg in body for msg in ("附件总容量", "附件总大小", "仓库附件容量", "total attachment size", "attachment storage quota")):
             raise QuotaFull("Gitee reports insufficient repository attachment capacity") from None
+        if upload is not None:
+            delay = exc.headers.get("Retry-After", "")
+            retry_after = int(delay) if delay.isdigit() else 0
+            transient = exc.code in (408, 429, 500, 502, 503, 504) and retry_after <= 120
+            raise UploadFailure(f"Gitee upload returned HTTP {exc.code}", transient, retry_after) from None
         raise RuntimeError(f"Gitee {method} {path} returned HTTP {exc.code}; rerun to resume") from None
-    except (OSError, TimeoutError) as exc:
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        if upload is not None:
+            cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+            detail = str(cause) if isinstance(cause, UploadTransportError) else type(cause).__name__
+            raise UploadFailure(f"Gitee upload failed ({detail})") from None
         raise RuntimeError(f"Gitee {method} {path}: {type(exc).__name__}; rerun to resume") from None
+
+
+def upload_asset(tag, release_id, file, asset):
+    path = f"releases/{int(release_id)}/attach_files"
+    for attempt in range(1, 4):
+        print(f"Uploading {file.name} (attempt {attempt}/3, send timeout {upload_timeout(asset['size'])}s)", flush=True)
+        try:
+            mutation("POST", path, upload=file)
+            return
+        except (UploadFailure, QuotaFull) as failure:
+            print(f"{file.name}: {failure}. Checking Gitee before another write.", flush=True)
+            retry = isinstance(failure, UploadFailure) and failure.retryable and attempt < 3
+            if retry:
+                time.sleep(max(5 * attempt, failure.retry_after))
+            # A lost response can mean success. Never repost a listed file,
+            # including one that has an unexpected length or digest.
+            present = by_name(pages(path)).get(file.name)
+            if present is not None:
+                if present["size"] != asset["size"]:
+                    raise ValueError(f"Gitee upload size mismatch for {file.name}; existing attachment preserved") from None
+                public_bytes(attachment_url(MIRROR, tag, file.name), asset)
+                print(f"Confirmed previously uploaded {file.name}", flush=True)
+                return
+            if not retry:
+                raise
 
 
 def prepare_cleanup(releases, target):
@@ -316,17 +407,15 @@ def mirror(tag, mode, quota):
             assert_latest(tag)
             cleanup(inventory, tag, existing, marker)
         for name in sorted(missing, key=lambda n: (n == "SHA256SUMS", n)):
-            print(f"Uploading {name}", flush=True)
-            path = f"releases/{int(existing['id'])}/attach_files"
             try:
-                mutation("POST", path, upload=payload / name)
+                upload_asset(tag, existing["id"], payload / name, assets[name])
             except QuotaFull:
                 if prune:
                     raise
                 assert_latest(tag)
                 cleanup(inventory, tag, existing, marker)
                 prune = True
-                mutation("POST", path, upload=payload / name)
+                upload_asset(tag, existing["id"], payload / name, assets[name])
         final = mirror_inventory()
         if set(final[tag][1]) != set(assets):
             raise RuntimeError("Gitee asset names differ from GitHub")
