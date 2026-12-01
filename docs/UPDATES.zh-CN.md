@@ -97,3 +97,21 @@ PowerShell 使用 `-Days 90 -HistoryComponent codex -Json`。记录手动/自动
 历史存放于 `~/.config/envpilot/updates/history/`，每次操作独立记录，不覆盖此前历史；30 天是默认查询范围，不是删除期限。此功能从 0.4.4 起记录，无法还原以前没有保存的操作。单纯检查不算安装历史。其他包管理器或用户手动在 envpilot 外更新的软件不会自动出现在记录中。
 
 `updates status` 显示上次结果和下一次到期时间。自动安装日志在 `updates/install.log`，超过 2 MiB 后在下次安装前保留上一份；文件权限受保护。结构化状态/历史只记录版本和稳定错误码，不包含密钥、订阅或原始错误内容。
+
+### 夜间联网与失败诊断
+
+`updates.network` 可设为 `inherit`（默认，使用调用进程的网络环境）、`direct`（更新探测和子进程直连）或 `proxy`（使用 `mihomo.proxy_port` 配置的本机 HTTP 代理）。`ENVPILOT_UPDATE_NETWORK` 可覆盖这个字段。定时维护不会为联网探测启动代理。订阅下载仍使用专用的 `mihomo.subscription_network`。
+
+```bash
+envpilot preflight network --json
+envpilot doctor
+envpilot updates status --json
+envpilot updates history --scope current --host current
+envpilot updates notices
+```
+
+`preflight network` 在当前进程用所选路由探测 GitHub API、npm 和已选择的 Gitee 发布来源。用 `inherit` 时，登录终端与调度器的代理环境可能不同。查看 `doctor` 的“定时任务联网”可核对真正由调度器完成的上游查询、路由、时间和结果。尚未访问的来源没有记录。已知的限流恢复时间写入受影响组件的状态，自动唤醒及强制检查均等待该时间。同一 Gitee 版本的 API 受限时，EnvPilot 可以从公开的最新发行标签跳转和具名附件获取版本包，仍验证 SHA-256。
+
+“上次定时触发”可能显示空闲。另看“最近实际维护”、每个组件的连续失败次数、下次重试和恢复时间。无效配置会记录 `E_UPDATE_CONFIG_INVALID`，此时 `updates status --json` 仍输出上次持久化的诊断并以非零码退出。设置 `updates.notify: true` 可保存最近 64 条本地失败/恢复提醒。在交互终端执行 `doctor`、`updates status` 或 `plan` 时，未读提醒显示一次。用 `updates notices` 可以随时回看。
+
+历史默认显示全部事件。`--scope current` 筛选当前节点和配置，`--host 当前主机名` 可查看某台节点的所有配置。PowerShell 对应 `-HistoryScope current -HistoryHost current`。新记录包含可读主机和配置路径；旧事件能匹配当前配置的会参与筛选。损坏的历史项只向标准错误报告文件名，其他有效事件仍可读取。

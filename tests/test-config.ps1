@@ -62,4 +62,11 @@ $events = @(& "$Root/envpilot.ps1" updates history -Days 30 -HistoryComponent gi
 if ($events.Count -ne 1 -or $events[0].status -ne 'failed') { throw 'PowerShell history filter lost a failed operation.' }
 & "$Root/envpilot.ps1" shell remove
 if ([IO.File]::ReadAllText($env:ENVPILOT_PROFILE) -ne $original) { throw 'Shell removal changed user content.' }
+& "$Root/envpilot.ps1" snapshot
+$snapshot = [IO.File]::ReadAllText((Join-Path $env:ENVPILOT_CONFIG_DIR 'latest-snapshot')).Trim()
+[IO.File]::WriteAllText($configFile, 'version: [')
+$preview = & "$Root/envpilot.ps1" restore $snapshot -Preview | Out-String
+if (-not $preview.Contains($configFile) -or [IO.File]::ReadAllText($configFile) -ne 'version: [') { throw 'Recovery preview changed or missed the damaged configuration.' }
+& "$Root/envpilot.ps1" restore $snapshot
+if ([IO.File]::ReadAllText($configFile) -ne $updatedYaml) { throw 'Snapshot did not recover the selected configuration.' }
 Write-Output '[TEST] configuration and shell integration passed'

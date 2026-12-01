@@ -17,6 +17,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
+      published: ${{ steps.metadata.outputs.published }}
+      latest: ${{ steps.metadata.outputs.latest }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -33,13 +35,21 @@ jobs:
           git rev-parse --verify "refs/tags/$tag"
           test "$(git show "$tag:VERSION" | tr -d '\r\n')" = "${tag#v}"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Inspect existing published release
+        id: metadata
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+        run: python scripts/release-metadata.py "$RELEASE_TAG" --notes "$RUNNER_TEMP/envpilot-release.md"
   verify:
     needs: resolve
+    if: needs.resolve.outputs.published == 'false'
     uses: ./.github/workflows/test.yml
     with:
       ref: ${{ needs.resolve.outputs.tag }}
   package:
     needs: [resolve, verify]
+    if: needs.resolve.outputs.published == 'false'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -51,22 +61,43 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: '1.27.1'
+      - name: Read tagged release notes and check for a published release
+        id: metadata
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+        run: python scripts/release-metadata.py "$RELEASE_TAG" --notes "$RUNNER_TEMP/envpilot-release.md"
       - name: Build source and platform packages
+        if: steps.metadata.outputs.published == 'false'
         env:
           RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
         run: |
           set -euo pipefail
           version="${RELEASE_TAG#v}"
+          python scripts/update-mihomo-cache.py --strict
           mkdir -p dist
           git archive --format=tar.gz --prefix="envpilot-${version}/" -o "dist/envpilot-${version}.tar.gz" "$RELEASE_TAG"
           git archive --format=zip --prefix="envpilot-${version}/" -o "dist/envpilot-${version}.zip" "$RELEASE_TAG"
           python scripts/build-release.py
           bash tests/test-package.sh "dist/envpilot-${version}-linux-amd64.tar.gz"
       - name: Upload verified release assets
+        if: steps.metadata.outputs.published == 'false'
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.resolve.outputs.tag }}
           name: ${{ needs.resolve.outputs.tag }}
-          generate_release_notes: true
+          body_path: ${{ steps.metadata.outputs.notes }}
+          generate_release_notes: ${{ !steps.metadata.outputs.notes }}
           files: dist/*
           fail_on_unmatched_files: true
+          overwrite_files: false
+  mirror:
+    needs: [resolve, package]
+    if: >-
+      !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.latest == 'true' &&
+      (needs.package.result == 'success' || needs.resolve.outputs.published == 'true')
+    uses: ./.github/workflows/mirror-release.yml
+    with:
+      tag: ${{ needs.resolve.outputs.tag }}
+    secrets:
+      GITEE_RELEASE_TOKEN: ${{ secrets.GITEE_RELEASE_TOKEN }}

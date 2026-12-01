@@ -36,7 +36,7 @@ func PortableConfig(path string) ([]byte, error) {
 		"install": {"components", "release_source"},
 		"shell":   {"enabled", "conda", "prefer_managed", "history_sync", "legacy_aliases"},
 		"conda":   {"distribution", "condarc_policy"},
-		"codex":   {"remote", "ready_timeout"},
+		"codex":   {"remote", "ready_timeout", "model_context_window", "model_auto_compact_token_limit"},
 		"mihomo":  {"group_order", "subscription_network", "socks"},
 		"updates": {"enabled", "interval_days", "auto_apply", "components", "envpilot", "window_start", "window_end", "timezone", "policies", "models", "subscription"},
 	}
@@ -81,8 +81,10 @@ func PortableCodexPreferences(c Config) ([]byte, error) {
 		return nil, fmt.Errorf("E_CODEX_PREFERENCES: cannot read config.toml")
 	}
 	var p struct {
-		Model  string `toml:"model,omitempty"`
-		Effort string `toml:"model_reasoning_effort,omitempty"`
+		Model         string `toml:"model,omitempty"`
+		Effort        string `toml:"model_reasoning_effort,omitempty"`
+		ContextWindow int    `toml:"model_context_window,omitempty"`
+		CompactLimit  int    `toml:"model_auto_compact_token_limit,omitempty"`
 	}
 	if toml.Unmarshal(b, &p) != nil {
 		return nil, fmt.Errorf("E_CODEX_PREFERENCES: invalid TOML")

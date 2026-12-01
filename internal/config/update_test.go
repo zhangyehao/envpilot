@@ -84,7 +84,7 @@ func TestBundleUpdateTransaction(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix executable fixtures; native Windows installation has a separate integration test")
 	}
-	for _, mode := range []string{"checksum-failure", "migration-failure", "success"} {
+	for _, mode := range []string{"checksum-failure", "migration-failure", "success", "gitee-public"} {
 		t.Run(mode, func(t *testing.T) {
 			home := testHome(t)
 			root := filepath.Join(home, "old-release")
@@ -115,6 +115,10 @@ func TestBundleUpdateTransaction(t *testing.T) {
 				}
 				var body []byte
 				switch {
+				case mode == "gitee-public" && strings.HasPrefix(r.URL.Path, "/api/"):
+					return &http.Response{StatusCode: 403, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(""))}, nil
+				case mode == "gitee-public" && strings.HasSuffix(r.URL.Path, "/releases/latest"):
+					return &http.Response{StatusCode: 302, Request: r, Header: http.Header{"Location": []string{"/zhangyehao0422/envpilot/releases/tag/v0.4.1"}}, Body: io.NopCloser(strings.NewReader(""))}, nil
 				case strings.HasSuffix(r.URL.Path, "/latest"):
 					body = []byte(`{"tag_name":"v0.4.1","draft":false,"prerelease":false}`)
 				case strings.HasSuffix(r.URL.Path, "/SHA256SUMS"):
@@ -124,9 +128,13 @@ func TestBundleUpdateTransaction(t *testing.T) {
 				}
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body)), Header: make(http.Header)}, nil
 			})
-			err := BundleUpdate(Defaults(), root, filepath.Join(Dir(), "config.yaml"))
+			c := Defaults()
+			if mode == "gitee-public" {
+				c.Install.ReleaseSource = "gitee"
+			}
+			err := BundleUpdate(c, root, filepath.Join(Dir(), "config.yaml"))
 			body, _ := os.ReadFile(profile)
-			if mode == "success" {
+			if mode == "success" || mode == "gitee-public" {
 				if err != nil || string(body) != "modified" {
 					t.Fatalf("successful update failed: %v", err)
 				}

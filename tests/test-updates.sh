@@ -100,6 +100,10 @@ if bash "$ROOT/envpilot.sh" update python --mode offline --asset-path "$fixture/
     cat "$fixture/failed-install.log"; exit 1
 fi
 bash "$ROOT/envpilot.sh" updates history --component python --json | grep '"status": "failed"'
+if bash "$ROOT/envpilot.sh" resume --yes --non-interactive > "$fixture/resume.log" 2>&1; then
+    cat "$fixture/resume.log"; exit 1
+fi
+grep -Fx 'Remaining stages: python' "$fixture/resume.log"
 env -u CONDA_PREFIX -u VIRTUAL_ENV bash --noprofile --norc -c '
     . "$HOME/.bashrc"
     test "$(command -v git)" = "$HOME/software/git/current/bin/git"

@@ -1,6 +1,6 @@
 # Moving to another server
 
-Export your component selection, Mihomo group order and update policies on the original server. The TOML export includes the top-level Codex `model` and `model_reasoning_effort` when set. Recreate any named Codex profiles separately.
+Export your component selection, Mihomo group order and update policies on the original server. The TOML export includes the top-level Codex `model`, `model_reasoning_effort`, `model_context_window` and `model_auto_compact_token_limit` when set. Recreate any named Codex profiles separately.
 
 ```bash
 envpilot config export --portable > envpilot-preferences.yaml

@@ -39,6 +39,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python scripts/update-mihomo-cache.py
+      - name: Verify refreshed offline cache
+        run: python scripts/update-mihomo-cache.py --strict
       - name: Open PR if cache changed
         uses: peter-evans/create-pull-request@v8
         with:

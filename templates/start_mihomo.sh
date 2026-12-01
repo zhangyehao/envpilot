@@ -56,6 +56,9 @@ chmod 700 "$MIHOMO_RUNTIME_DIR"
 cp "$MIHOMO_SOURCE_BIN" "$MIHOMO_RUNTIME_BIN"
 chmod 755 "$MIHOMO_RUNTIME_BIN"
 cp -a "$MIHOMO_SOURCE_CONFIG/." "$MIHOMO_RUNTIME_DIR/"
+if [ "${1:-}" = --restore-config ]; then
+    cp -- "${2:?missing previous node configuration}" "$MIHOMO_RUNTIME_DIR/config.yaml"
+fi
 rm -f \
     "$MIHOMO_RUNTIME_DIR/cache.db" \
     "$MIHOMO_RUNTIME_DIR/cache.db-shm" \

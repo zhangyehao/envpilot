@@ -169,27 +169,59 @@ func providerModels(c Config, provider modelProvider) catalogObservation {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	client := http.Client{Timeout: 12 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := client.Do(req)
-	if err != nil {
-		return catalogObservation{Status: "provider_unreachable"}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	req = req.WithContext(ctx)
+	var entries []modelEntry
+	remaining := int64(8 << 20)
+	seen := map[string]bool{}
+	for page := 0; page < 100; page++ {
+		resp, err := client.Do(req)
+		if err != nil {
+			return catalogObservation{Status: "provider_unreachable"}
+		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			return catalogObservation{Status: fmt.Sprintf("http_%d", resp.StatusCode)}
+		}
+		b, err := boundedRead(resp.Body, remaining)
+		resp.Body.Close()
+		var result struct {
+			Data       *[]modelEntry
+			HasMore    *bool  `json:"has_more"`
+			LastID     string `json:"last_id"`
+			NextCursor string `json:"next_cursor"`
+		}
+		if err != nil || json.Unmarshal(b, &result) != nil || result.Data == nil {
+			return catalogObservation{Status: "incomplete_provider_catalog"}
+		}
+		remaining -= int64(len(b))
+		entries = append(entries, *result.Data...)
+		more := result.NextCursor != ""
+		if result.HasMore != nil {
+			more = *result.HasMore
+		}
+		if !more {
+			models, ok := sortedModels(entries)
+			if !ok {
+				return catalogObservation{Status: "invalid_model_id"}
+			}
+			return catalogObservation{Status: "ok", Models: models}
+		}
+		// Keep every request on the configured endpoint. Only consume a cursor
+		// advertised by the provider; never follow a URL with provider credentials.
+		param, cursor := "cursor", result.NextCursor
+		if cursor == "" {
+			param, cursor = "after", result.LastID
+		}
+		query := url.Values{param: []string{cursor}}.Encode()
+		if cursor == "" || len(cursor) > 2048 || seen[query] {
+			break
+		}
+		seen[query] = true
+		req.URL.RawQuery = query
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return catalogObservation{Status: fmt.Sprintf("http_%d", resp.StatusCode)}
-	}
-	b, err := boundedRead(resp.Body, 8<<20)
-	var result struct {
-		Data    *[]modelEntry
-		HasMore bool `json:"has_more"`
-	}
-	if err != nil || json.Unmarshal(b, &result) != nil || result.Data == nil || result.HasMore {
-		return catalogObservation{Status: "incomplete_provider_catalog"}
-	}
-	entries, ok := sortedModels(*result.Data)
-	if !ok {
-		return catalogObservation{Status: "invalid_model_id"}
-	}
-	return catalogObservation{Status: "ok", Models: entries}
+	return catalogObservation{Status: "incomplete_provider_catalog"}
 }
 
 type limitedOutput struct {

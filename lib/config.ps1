@@ -67,11 +67,7 @@ function Get-EnvpilotCore {
 function Invoke-EnvpilotCore {
     param([Parameter(ValueFromRemainingArguments=$true)][string[]]$CoreArgs)
     $core = Get-EnvpilotCore
-    $overrides = @{}
-    foreach ($entry in @{ Mode='ENVPILOT_MODE'; Prefix='ENVPILOT_PREFIX'; Lang='ENVPILOT_LANG'; Network='ENVPILOT_SUBSCRIPTION_NETWORK' }.GetEnumerator()) {
-        if ($Script:ExplicitParameters.ContainsKey($entry.Key)) { $overrides[$entry.Value] = [string]$Script:ExplicitParameters[$entry.Key] }
-    }
-    $env:ENVPILOT_OVERRIDES = ConvertTo-Json -Compress $overrides
+    Set-EnvpilotConfigOverrides
     $configPath = if ($Script:Config) { $Script:Config } else { Join-Path $Script:ConfigDir 'config.yaml' }
     $previousConsoleEncoding = [Console]::OutputEncoding
     $previousNonInteractive = $env:EP_NON_INTERACTIVE
@@ -84,12 +80,14 @@ function Invoke-EnvpilotCore {
     } finally { [Console]::OutputEncoding = $previousConsoleEncoding; $env:EP_NON_INTERACTIVE = $previousNonInteractive }
 }
 
-function Import-EnvpilotConfig {
+function Set-EnvpilotConfigOverrides {
     $overrides = @{}
     foreach ($entry in @{ Mode='ENVPILOT_MODE'; Prefix='ENVPILOT_PREFIX'; Lang='ENVPILOT_LANG'; Network='ENVPILOT_SUBSCRIPTION_NETWORK' }.GetEnumerator()) {
         if ($Script:ExplicitParameters.ContainsKey($entry.Key)) { $overrides[$entry.Value] = [string]$Script:ExplicitParameters[$entry.Key] }
     }
     $env:ENVPILOT_OVERRIDES = ConvertTo-Json -Compress $overrides
+}
+function Import-EnvpilotConfig {
     $values = Invoke-EnvpilotCore export | ConvertFrom-Json
     foreach ($property in $values.PSObject.Properties) {
         $Script:PreviousEnv[$property.Name] = [Environment]::GetEnvironmentVariable($property.Name)
@@ -128,15 +126,17 @@ exit `$LASTEXITCODE
 }
 
 function Apply-EnvpilotConfig {
-    Invoke-EnvpilotCore plan
+    Invoke-EnvpilotCore plan --shell powershell --target (Get-EnvpilotProfileTarget)
     Invoke-EnvpilotCore preflight
     if (-not $Yes -and -not (Confirm-Step 'Apply this configuration?' $false)) { return }
     Save-EnvpilotSnapshot
     $Script:ConfigApply = $true
-    foreach ($name in @('mihomo','git','python','conda','mamba','codex','github','tmux')) {
-        if ($name -in ($Script:ResolvedConfig.ENVPILOT_COMPONENTS -split ' ')) { Install-One $name }
-    }
-    if ($Script:ResolvedConfig.ENVPILOT_SHELL_ENABLED -eq '1') { Apply-ShellProfile }
+    $names = @('mihomo','git','python','conda','mamba','codex','github','tmux') | Where-Object { $_ -in ($Script:ResolvedConfig.ENVPILOT_COMPONENTS -split ' ') }
+    $steps = @($names | Where-Object { $_ })
+    if ($Script:ResolvedConfig.ENVPILOT_SHELL_ENABLED -eq '1') { $steps += 'apply-shell' }
+    Start-InstallProgress 'apply' $steps
+    foreach ($name in $names) { Install-One $name; Complete-InstallStage $name }
+    if ($Script:ResolvedConfig.ENVPILOT_SHELL_ENABLED -eq '1') { Apply-ShellProfile; Complete-InstallStage 'apply-shell' }
     if ($Script:ResolvedConfig.ENVPILOT_CODEX_ENABLED -eq '1') { Write-Warn 'Codex node-local remote management requires the Unix entrypoint.' }
     Save-Report 'apply' 'configured'
 }

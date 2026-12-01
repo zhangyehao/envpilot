@@ -98,12 +98,42 @@ rm -f "$pid_file" "$pid_file.identity"
 bash "$manager" stop
 ! ENVPILOT_CODEX_REMOTE_QUIET=1 bash "$manager" running
 # Two simultaneous requests serialize and leave one healthy instance.
-bash "$manager" ready &
+export FAKE_CODEX_STARTS="$fixture/starts"
+"$ENVPILOT_TEST_PYTHON" - "$CODEX_HOME/app-server-control/.envpilot-app-server-start.lock.flock" "$fixture" <<'PY' &
+import fcntl, pathlib, sys, time
+gate = pathlib.Path(sys.argv[2])
+with open(sys.argv[1], "a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    (gate / "lock-held").touch()
+    for _ in range(100):
+        if (gate / "unlock").exists():
+            break
+        time.sleep(0.05)
+PY
+gate_pid=$!
+for attempt in {1..100}; do [ -e "$fixture/lock-held" ] && break; sleep 0.05; done
+[ -e "$fixture/lock-held" ]
+bash "$manager" ready >"$fixture/ready-first.log" 2>&1 &
 first=$!
-bash "$manager" ready &
+bash "$manager" ready >"$fixture/ready-second.log" 2>&1 &
 second=$!
+sleep 0.4
+[ ! -e "$FAKE_CODEX_STARTS" ]
+touch "$fixture/unlock"
+wait "$gate_pid"
 wait "$first"
 wait "$second"
+[ "$(wc -l < "$FAKE_CODEX_STARTS")" -eq 1 ] || { cat "$fixture"/ready-*.log >&2; exit 1; }
+[ "$(cat "$FAKE_CODEX_STARTS")" = "$(cat "$pid_file")" ]
+unset FAKE_CODEX_STARTS
+assert_no_daemon_lock_fd() {
+    local pid fd lock="$CODEX_HOME/app-server-control/.envpilot-app-server-start.lock.flock"
+    pid="$(cat "$pid_file")"
+    for fd in "/proc/$pid"/fd/*; do
+        [ "$(readlink "$fd" 2>/dev/null || true)" != "$lock" ] || { echo "Daemon inherited lifecycle lock" >&2; return 1; }
+    done
+}
+assert_no_daemon_lock_fd
 bash "$manager" running
 echo '[TEST] updates invalidate runtime and restart repairs a corrupt cache'
 before="$(cat "$pid_file")"
@@ -111,12 +141,17 @@ sed 's/0.153.0/0.154.0/g' "$source_dir/codex" > "$source_dir/codex.new"
 mv "$source_dir/codex.new" "$source_dir/codex"
 chmod 700 "$source_dir/codex"
 export FAKE_CODEX_VERSION=0.154.0
+echo '[TEST] external upgrade is detected without a pending marker'
+test ! -e "$runtime/.pending-switch"
+drift=0
+bash "$manager" verify-if-running || drift=$?
+[ "$drift" = 76 ]
 echo '[TEST] updating prepares a generation but keeps active/unknown tasks on the previous runtime'
 original_gen="$(readlink "$runtime/current")"
 for state in active unknown; do
     printf '%s\n' "$state" > "$CODEX_HOME/app-server-control/test-activity"
     ret=0
-    bash "$manager" update || ret=$?
+    bash "$manager" reconcile || ret=$?
     [ "$ret" = 75 ]
     [ "$(cat "$pid_file")" = "$before" ]
     [ "$(readlink "$runtime/current")" = "$original_gen" ]
@@ -155,6 +190,10 @@ if ENVPILOT_CODEX_SOURCE_BIN="$fixture/bad-source" bash "$manager" restart; then
 kill -0 "$before"
 [ "$(cat "$pid_file")" = "$before" ]
 bash "$manager" stop
+echo '[TEST] reconciling after an intentional stop leaves the service stopped'
+bash "$manager" reconcile
+test ! -e "$pid_file"
+! bash "$manager" running
 echo '[TEST] socket symlinks are resolved for readiness, ownership and lifecycle'
 for link_mode in absolute relative; do
     export FAKE_CODEX_SOCKET_SYMLINK="$link_mode"
@@ -226,6 +265,7 @@ exec -a codex "$ENVPILOT_TEST_PYTHON" "$ENVPILOT_TEST_SERVER" app-server --liste
 EOF
 chmod 700 "$source_dir/codex"
 bash "$manager" ready
+assert_no_daemon_lock_fd
 bash "$manager" restart
 bash "$manager" stop
 grep -q '^start$' "$FAKE_NATIVE_STATE.calls"

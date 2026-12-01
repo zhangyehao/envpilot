@@ -97,6 +97,9 @@ codex:
   runtime: ""
   # Seconds to wait for protocol readiness, integer 1-600.
   ready_timeout: 60
+  # Token budget and auto-compaction threshold used when first creating config.toml.
+  model_context_window: 512000
+  model_auto_compact_token_limit: 450000
   # Provider base URL for NEW config only. Existing ~/.codex/config.toml is preserved. No model JSON override.
   base_url: ""
   # Use env OR file. Do not place the key itself in YAML. Existing auth.json is preserved.
@@ -108,6 +111,10 @@ codex:
 
 # Register once: envpilot updates enable. Status never installs or restarts anything.
 updates:
+  # Maintenance network: inherit the launcher environment, direct, or proxy through local Mihomo.
+  network: inherit
+  # Record deduplicated failure/recovery notices for the next interactive doctor, status or plan.
+  notify: false
   # Allow scheduled runs; false pauses them without deleting history or the task.
   enabled: true
   # Successful check interval: 1-365 days. Failures retry after one hour.

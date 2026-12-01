@@ -523,6 +523,11 @@ runtime_matches_server()
 acquire_server_start_lock()
 {
     local attempts=0 lock_pid max lock_host
+    # All current managers lock the same persistent inode. The helper locks
+    # the shell's open file description; its own exit cannot release our copy.
+    exec 9>>"$START_LOCK.flock"
+    "$CORE_BIN" codex-lifecycle-lock "$READY_TIMEOUT" || die "Cannot acquire the Codex lifecycle lock: $START_LOCK.flock"
+    # Keep the directory marker for older managers and Desktop entrypoints.
     max=$((READY_TIMEOUT * 5))
     while ! mkdir "$START_LOCK" 2>/dev/null; do
         lock_pid="$(sed -n '1p' "$START_LOCK/pid" 2>/dev/null || true)"
@@ -542,9 +547,10 @@ acquire_server_start_lock()
 release_server_start_lock()
 {
     local lock_pid
+    [ "$BASH_SUBSHELL" = 0 ] || return 0
     lock_pid="$(sed -n '1p' "$START_LOCK/pid" 2>/dev/null || true)"
-    [ -z "$lock_pid" ] || [ "$lock_pid" = "$$" ] || return 0
-    rm -rf "$START_LOCK"
+    if [ "$lock_pid" = "$$" ]; then rm -rf "$START_LOCK"; fi
+    exec 9>&-
 }
 
 acquire_stage_lock()
@@ -640,7 +646,7 @@ start_server_once()
     load_codex_environment
     log "Starting Codex app-server from the verified runtime."
     if native_daemon && [ "$(resolve_link "$CODEX_HOME_DIR/packages/standalone/current/codex" 2>/dev/null || true)" = "$(resolve_link "$(local_bin)")" ]; then
-        if ! CODEX_HOME="$CODEX_HOME_DIR" run_bounded "$READY_TIMEOUT" "${__envpilot_exec_args[@]}" -- app-server daemon start >>"$SERVER_LOG" 2>&1; then
+        if ! CODEX_HOME="$CODEX_HOME_DIR" run_bounded "$READY_TIMEOUT" "${__envpilot_exec_args[@]}" -- app-server daemon start 9>&- >>"$SERVER_LOG" 2>&1; then
             warn "Native daemon start failed; see $SERVER_LOG"
             return 1
         fi
@@ -651,7 +657,7 @@ start_server_once()
             attempts=$((attempts + 1))
         done
     else
-        CODEX_HOME="$CODEX_HOME_DIR" nohup "${__envpilot_exec_args[@]}" -- app-server --listen unix:// >>"$SERVER_LOG" 2>&1 < /dev/null &
+        CODEX_HOME="$CODEX_HOME_DIR" nohup "${__envpilot_exec_args[@]}" -- app-server --listen unix:// 9>&- >>"$SERVER_LOG" 2>&1 < /dev/null &
         pid=$!
         printf '%s\n' "$pid" > "$PID_FILE"
         process_identity "$pid" > "$PID_FILE.identity"
@@ -699,7 +705,7 @@ stop_server()
         fi
     fi
     if [ -x "$(local_bin)" ] && native_daemon; then
-        run_bounded 10 env CODEX_HOME="$CODEX_HOME_DIR" "$(local_bin)" app-server daemon stop >>"$SERVER_LOG" 2>&1 || true
+        run_bounded 10 env CODEX_HOME="$CODEX_HOME_DIR" "$(local_bin)" app-server daemon stop 9>&- >>"$SERVER_LOG" 2>&1 || true
     fi
     if pid_is_server "$pid" && [ "$(process_identity "$pid")" = "$identity" ]; then kill -TERM "$pid" 2>/dev/null || true; fi
     while pid_is_server "$pid" && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i+1)); done
@@ -759,9 +765,14 @@ server_operation()
     if [ "$operation" = stop ]; then
         stop_server || status=$?
         if [ "$status" = 0 ]; then rm -f "$pending"; fi
-    elif [ "$operation" = reconcile ] && { [ ! -f "$pending" ] || [ -z "$old_pid" ]; }; then
+    elif [ "$operation" = reconcile ] && [ -z "$old_pid" ]; then
         # Stopping a service deliberately must never make a scheduled retry start it.
-        [ -n "$old_pid" ] || rm -f "$pending"
+        if { [ -S "$SOCKET" ] || [ -L "$SOCKET" ]; } && ! socket_listener_state; then
+            warn "Control socket owner is unknown; no process was stopped."
+            status=1
+        else
+            rm -f "$pending"
+        fi
     else
         if [ -x "$(local_bin)" ]; then previous="$(resolve_link "$(local_current_dir)")"; fi
         case "$operation" in
@@ -945,22 +956,32 @@ case "$action" in
         fi
         ;;
     reconcile)
-        if [ -f "$RUNTIME_ROOT/.pending-switch" ]; then server_operation reconcile; fi
+        if [ -d "$CONTROL_DIR" ]; then server_operation reconcile; fi
         ;;
     update)
         server_operation update
         ;;
     verify|verify-if-running)
         if [ "$action" = verify-if-running ] && ! read_server_pid >/dev/null; then
-            if socket_ready; then die "Cannot verify the owner of the active control socket: $SOCKET"; fi
+            if { [ -S "$SOCKET" ] || [ -L "$SOCKET" ]; } && ! socket_listener_state; then
+                die "Cannot verify the owner of the active control socket: $SOCKET"
+            fi
             exit 0
         fi
+        if [ -r "$PID_FILE.host" ] && [ "$(cat "$PID_FILE.host")" != "$(current_host)" ]; then
+            die 'The control directory belongs to another node; select a node-specific CODEX_HOME before changing its service.'
+        fi
         source="$(source_bin)"
-        "$CORE_BIN" runtime-verify --source "$source" --target "$(local_current_dir)"
+        if ! "$CORE_BIN" runtime-verify --source "$source" --target "$(local_current_dir)"; then
+            if [ "$action" = verify-if-running ]; then exit 76; fi
+            exit 1
+        fi
         log "Codex runtime matches the complete source package."
         if pid="$(read_server_pid 2>/dev/null)"; then
             if ! runtime_matches_server "$pid" || ! protocol_ready; then
-                die "Control socket process or version differs from the staged runtime."
+                warn "Control socket process or version differs from the staged runtime."
+                if [ "$action" = verify-if-running ]; then exit 76; fi
+                exit 1
             fi
             log "Verified the serving app-server PID and handshake version."
         elif socket_ready; then

@@ -11,8 +11,9 @@ import tarfile
 import tempfile
 import zipfile
 
+from release_layout import TARGETS, asset_names
+
 ROOT = Path(__file__).resolve().parents[1]
-TARGETS = [("linux", "amd64"), ("linux", "arm64"), ("linux", "armv7"), ("darwin", "amd64"), ("darwin", "arm64"), ("windows", "amd64"), ("windows", "arm64")]
 
 
 def main():
@@ -58,6 +59,8 @@ def main():
                             info.mode = 0o755
                         return info
                     output.add(package, arcname=package.name, filter=permissions)
+    if {p.name for p in dist.iterdir() if p.is_file()} - {"SHA256SUMS"} != asset_names(version) - {"SHA256SUMS"}:
+        raise RuntimeError("dist/ must contain exactly the expected source, platform and core payloads")
     sums = []
     for file in sorted(dist.iterdir()):
         if file.is_file() and file.name != "SHA256SUMS":

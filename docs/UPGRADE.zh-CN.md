@@ -2,6 +2,22 @@
 
 [English](UPGRADE.md)
 
+## 0.6.0 的快照和续跑
+
+如果主配置写坏了，从原来使用的账号和配置目录运行以下命令。使用自定义配置路径的安装要带上原来的 `--config 路径`。
+
+```bash
+envpilot restore --preview
+envpilot restore
+envpilot config validate
+```
+
+也可以在 `restore` 后指定某次快照的目录。预览仅列出将恢复或移除的路径。YAML 损坏时，从用户的 envpilot 快照目录读取已保存的配置和安装位置。文件恢复不回滚系统包管理器事务。
+
+从本版起，手动 `install`、`update` 或 `apply` 会记录请求的阶段。遇到断电或失败时，`envpilot resume` 用同一节点、同一配置路径的最近一份未完成记录，继续原来的组件、安装目录和在线或离线模式。旧版只有“已完成”标记，无法推断原请求范围；这类旧安装请重复原命令。`envpilot reset` 清除当前配置的续跑记录。
+
+从 0.5.1 平台包自更新后，旧程序先把实际升级结果写入历史。首次用新版读取配置时会自动补齐 YAML 字段。可运行 `envpilot config validate` 完成补齐，再用 `envpilot updates history --component envpilot` 核对升级前后版本。
+
 ## 0.5.0 的完整主配置
 
 `init` 将所有可配置字段和说明写入主 YAML。`self-update`（Git 或平台包）调用新版入口时会给已有文件补缺，并在写入前保存快照。手动拉取源码后执行 `envpilot apply-shell` 也会补齐。要单独预览和应用：
@@ -64,12 +80,12 @@ git clone https://github.com/zhangyehao/envpilot.git "$HOME/envpilot" && cd "$HO
 
 ## 改用平台包升级（Linux/macOS）
 
-平台包附带匹配的配置工具。下面命令自动选择系统与架构，下载固定的 0.5.1 版本、校验 SHA-256，并解压到新的目录。它们不会覆盖旧源码目录：
+平台包附带匹配的配置工具。下面命令自动选择系统与架构，下载固定的 0.6.0 版本、校验 SHA-256，并解压到新的目录。它们不会覆盖旧源码目录：
 
 ```bash
 (
   set -eu
-  version=0.5.1
+  version=0.6.0
   case "$(uname -s)" in Linux) os=linux ;; Darwin) os=darwin ;; *) echo '请使用匹配系统的平台包'; exit 1 ;; esac
   case "$(uname -m)" in x86_64|amd64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; armv7l) arch=armv7 ;; *) echo '不支持此架构'; exit 1 ;; esac
   asset="envpilot-$version-$os-$arch.tar.gz"
@@ -91,7 +107,7 @@ git clone https://github.com/zhangyehao/envpilot.git "$HOME/envpilot" && cd "$HO
 上一步全部成功后进入解压目录；目标目录已存在时，请先检查原有内容，不要强行覆盖：
 
 ```bash
-cd "$HOME/.local/share/envpilot/releases/envpilot-0.5.1"
+cd "$HOME/.local/share/envpilot/releases/envpilot-0.6.0"
 ```
 
 ## 登记入口并应用配置

@@ -98,6 +98,13 @@ ep_history_begin()
     trap 'ep_history_finish "$?"' EXIT
 }
 
+ep_install_progress_done()
+{
+    if [ -n "${EP_INSTALL_OPERATION:-}" ]; then
+        ep_core install-progress -- 'done' "$EP_INSTALL_OPERATION" "$1"
+    fi
+}
+
 ep_history_finish()
 {
     local status="${1:-1}" id="${EP_HISTORY_ID:-}"
@@ -109,9 +116,17 @@ ep_history_finish()
     return "$status"
 }
 
+ep_plan_config()
+{
+    ep_platform_detect
+    local shell="$EP_SHELL_NAME"
+    case "$shell" in bash|zsh) ;; *) shell=bash ;; esac
+    ep_core plan --shell "$shell" --target "$(ep_shell_profile_target)"
+}
+
 ep_apply_config()
 {
-    ep_core plan
+    ep_plan_config
     ep_core preflight
     if [ "${EP_ASSUME_YES:-0}" != 1 ]; then
         ep_confirm "Apply this configuration?" no || return 0
@@ -120,11 +135,18 @@ ep_apply_config()
     EP_CONFIG_APPLY=1
     export EP_CONFIG_APPLY
     local component
+    local -a stages=()
+    for component in mihomo git python conda mamba codex github tmux; do
+        case " ${ENVPILOT_COMPONENTS:-} " in *" $component "*) stages+=("$component") ;; esac
+    done
+    if [ "${ENVPILOT_SHELL_ENABLED:-1}" = 1 ]; then stages+=(apply-shell); fi
+    if [ "${ENVPILOT_CODEX_ENABLED:-0}" = 1 ]; then stages+=(codex-enable); fi
+    EP_INSTALL_OPERATION="$(ep_core install-progress -- start apply "asset=${EP_ASSET_PATH:-}" ${stages[@]+"${stages[@]}"})"
     for component in mihomo git python conda mamba codex github tmux; do
         case " ${ENVPILOT_COMPONENTS:-} " in *" $component "*) export EP_COMPONENT="$component"; run_install ;; esac
     done
-    if [ "${ENVPILOT_SHELL_ENABLED:-1}" = 1 ]; then run_apply_shell; fi
-    if [ "${ENVPILOT_CODEX_ENABLED:-0}" = 1 ]; then run_codex_enable; fi
+    if [ "${ENVPILOT_SHELL_ENABLED:-1}" = 1 ]; then run_apply_shell; ep_install_progress_done apply-shell; fi
+    if [ "${ENVPILOT_CODEX_ENABLED:-0}" = 1 ]; then run_codex_enable; ep_install_progress_done codex-enable; fi
 }
 
 run_codex_enable() { ep_init; ep_platform_detect; ep_codex_remote_enable; }

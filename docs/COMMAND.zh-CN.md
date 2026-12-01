@@ -34,6 +34,10 @@ PowerShell 对应选项为 `-Network`、`-SubscriptionFile`、`-Json`、`-NonInt
 
 ## 维护与补全
 
+- `envpilot restore --preview` 列出最近快照会恢复或移除的文件。可用 `envpilot restore 快照路径 --preview` 选择其他快照，核对路径后去掉 `--preview` 执行。主配置 YAML 损坏时也可以使用。PowerShell 使用 `-Preview`。
+- `envpilot resume` 续跑本机、当前配置最近一次中断的安装、更新或应用，沿用当时选定的组件、模式和安装路径。0.6.0 以前中断的操作需重新运行原命令。
+- `envpilot preflight network` 按维护任务的网络设置探测更新来源。`envpilot updates notices` 查看本地维护通知。
+
 - `envpilot doctor` 显示策略、实际调度登记、本机最近触发和各项结果；`doctor --json` 输出维护报告。
 - `envpilot codex models status` 查看模型目录记录；`refresh` 从供应商、内置 CLI 和控制 socket 重新采集。
 - `envpilot config migrate --preview` 查看缺少的设置，`--yes` 写入。`envpilot config export --portable` 与 `envpilot preflight` 用于迁机。

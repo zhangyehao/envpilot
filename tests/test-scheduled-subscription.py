@@ -70,7 +70,8 @@ def main():
         # The installer also writes the configured controller and proxy ports.
         assert "Scheduled" in (mihomo / "config.yaml").read_text()
         status = json.loads(cli("doctor", "--json"))
-        assert status["scheduler"]["last_outcome"] == "ok", status
+        assert status["scheduler"]["last_outcome"] == "idle", status
+        assert status["scheduler"]["last_work_outcome"] == "ok", status
         assert status["results"][0]["status"] == "refreshed", status
         history = json.loads(cli("updates", "history", "--component", "subscription", "--json"))
         assert len(history) == 1 and history[0]["origin"] == "automatic" and history[0]["status"] == "refreshed", history

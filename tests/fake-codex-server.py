@@ -21,6 +21,9 @@ if os.environ.get("FAKE_CODEX_SOCKET_SYMLINK"):
 listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 listener.bind(str(bound_path))
 listener.listen(10)
+if os.environ.get("FAKE_CODEX_STARTS"):
+    with open(os.environ["FAKE_CODEX_STARTS"], "a", encoding="ascii") as record:
+        record.write(f"{os.getpid()}\n")
 if bound_path != path:
     path.symlink_to(bound_path.relative_to(path.parent) if os.environ["FAKE_CODEX_SOCKET_SYMLINK"] == "relative" else bound_path)
 

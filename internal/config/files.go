@@ -1,10 +1,12 @@
 package config
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -139,6 +141,11 @@ func ImportLegacy(c Config) Config {
 func Quote(s string) string   { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
 func PSQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 func Render(c Config, root, kind string) error {
+	path, content := shellConfig(c, root, kind)
+	return WriteAtomic(path, content, 0600)
+}
+
+func shellConfig(c Config, root, kind string) (string, []byte) {
 	dir := filepath.Join(Dir(), "shell")
 	env := c.Environment()
 	var body strings.Builder
@@ -167,7 +174,7 @@ func Render(c Config, root, kind string) error {
 		for _, k := range SortedKeys(c.Env) {
 			fmt.Fprintf(&body, "$env:%s = %s\n", k, PSQuote(c.Env[k]))
 		}
-		return WriteAtomic(filepath.Join(dir, "config.ps1"), encodeProfile(body.String(), "utf8bom"), 0600)
+		return filepath.Join(dir, "config.ps1"), encodeProfile(body.String(), "utf8bom")
 	}
 	fmt.Fprintf(&body, "ENVPILOT_ROOT=%s\n", Quote(root))
 	fmt.Fprintf(&body, "ENVPILOT_EXTRA_PATHS=(%s)\n", joinShellQuoted(c.Shell.Paths))
@@ -176,7 +183,7 @@ func Render(c Config, root, kind string) error {
 	for _, k := range SortedKeys(c.Env) {
 		fmt.Fprintf(&body, "export %s=%s\n", k, Quote(c.Env[k]))
 	}
-	return WriteAtomic(filepath.Join(dir, "config.sh"), []byte(body.String()), 0600)
+	return filepath.Join(dir, "config.sh"), []byte(body.String())
 }
 func joinShellQuoted(values []string) string {
 	out := []string{}
@@ -223,6 +230,54 @@ func stripBlock(data string) (string, error) {
 	}
 	return data[:start] + data[end:], nil
 }
+func shellBlock(kind string) string {
+	if kind == "powershell" {
+		p := PSQuote(filepath.Join(Dir(), "shell", "init.ps1"))
+		return Begin + "\n$env:ENVPILOT_CONFIG_DIR = " + PSQuote(Dir()) + "\nif (Test-Path -LiteralPath " + p + ") { . " + p + " }\n" + End + "\n"
+	}
+	p := Quote(filepath.Join(Dir(), "shell", "init.sh"))
+	return Begin + "\nENVPILOT_CONFIG_DIR=" + Quote(Dir()) + "\n[ ! -r " + p + " ] || . " + p + "\n" + End + "\n"
+}
+
+// Show changes to the two shell files without printing environment values.
+func PrintShellPlan(out io.Writer, c Config, root, kind, target string) error {
+	if !c.Shell.Enabled {
+		return nil
+	}
+	target = ShellTarget(kind, target)
+	data, err := os.ReadFile(target)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	profile := string(data)
+	if kind == "powershell" {
+		profile, _, err = decodeProfile(data)
+		if err != nil {
+			return err
+		}
+	}
+	state := Text(c.Language, "install loader", "添加加载块")
+	if _, err = stripBlock(profile); err != nil || strings.Contains(profile, "managed by envpilot") {
+		state = Text(c.Language, "review existing profile", "检查已有 profile")
+	} else if strings.Contains(profile, shellBlock(kind)) {
+		state = Text(c.Language, "loader up to date", "加载块已就绪")
+	} else if strings.Contains(profile, Begin) {
+		state = Text(c.Language, "refresh loader", "刷新加载块")
+	}
+	fmt.Fprintf(out, "%s  %s\n", state, target)
+	path, want := shellConfig(c, root, kind)
+	actual, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	state = Text(c.Language, "refresh generated settings", "生成运行配置")
+	if bytes.Equal(actual, want) {
+		state = Text(c.Language, "settings up to date", "运行配置已是最新")
+	}
+	fmt.Fprintf(out, "%s  %s\n", state, path)
+	return nil
+}
+
 func InstallShell(c Config, root, kind, target string, remove bool) error {
 	if !remove {
 		if err := refreshScheduleLauncher(c.SourcePath); err != nil {
@@ -307,12 +362,7 @@ func InstallShell(c Config, root, kind, target string, remove bool) error {
 		if text != "" && !strings.HasSuffix(text, "\n") {
 			text += "\n"
 		}
-		p := filepath.Join(Dir(), "shell", dest)
-		if kind == "powershell" {
-			text += Begin + "\n$env:ENVPILOT_CONFIG_DIR = " + PSQuote(Dir()) + "\nif (Test-Path -LiteralPath " + PSQuote(p) + ") { . " + PSQuote(p) + " }\n" + End + "\n"
-		} else {
-			text += Begin + "\nENVPILOT_CONFIG_DIR=" + Quote(Dir()) + "\n[ ! -r " + Quote(p) + " ] || . " + Quote(p) + "\n" + End + "\n"
-		}
+		text += shellBlock(kind)
 	}
 	if text == original {
 		return nil
@@ -352,8 +402,23 @@ type Snapshot struct {
 
 func SnapshotCreate(c Config, extra []string) (string, error) {
 	h, _ := os.UserHomeDir()
-	paths := []string{filepath.Join(h, ".bashrc"), filepath.Join(h, ".zshrc"), filepath.Join(h, ".condarc"), filepath.Join(Dir(), "config.yaml"), filepath.Join(Dir(), "shell.local"), filepath.Join(Dir(), "command-root"), filepath.Join(h, ".local", "bin", "envpilot"), filepath.Join(h, ".local", "bin", "codex"), filepath.Join(h, ".local", "bin", "codex-remote"), filepath.Join(Expand(c.Codex.Home), "config.toml"), filepath.Join(Expand(c.Codex.Home), "auth.json"), filepath.Join(Dir(), "codex-source"), filepath.Join(Dir(), "core-path"), filepath.Join(Dir(), "state"), filepath.Join(Dir(), "state.ps1.txt"), filepath.Join(h, ".local", "bin", "envpilot.ps1"), Expand(c.Secrets.File), filepath.Join(h, ".config", "mihomo", "config.yaml"), filepath.Join(h, ".config", "mihomo", "subscription.url"), Expand(c.Mihomo.Subscription.File)}
+	paths := []string{filepath.Join(h, ".bashrc"), filepath.Join(h, ".zshrc"), filepath.Join(h, ".condarc"), filepath.Join(Dir(), "config.yaml"), filepath.Join(Dir(), "shell.local"), commandRegistryPath(), filepath.Join(Dir(), "command-root"), filepath.Join(h, ".local", "bin", "envpilot"), filepath.Join(h, ".local", "bin", "codex"), filepath.Join(h, ".local", "bin", "codex-remote"), filepath.Join(Expand(c.Codex.Home), "config.toml"), filepath.Join(Expand(c.Codex.Home), "auth.json"), filepath.Join(Dir(), "codex-source"), filepath.Join(Dir(), "core-path"), filepath.Join(Dir(), "state"), filepath.Join(Dir(), "state.ps1.txt"), filepath.Join(h, ".local", "bin", "envpilot.ps1"), Expand(c.Secrets.File), filepath.Join(h, ".config", "mihomo", "config.yaml"), filepath.Join(h, ".config", "mihomo", "subscription.url"), Expand(c.Mihomo.Subscription.File)}
 	paths = append(paths, extra...)
+	if c.SourcePath != "" {
+		paths = append(paths, c.SourcePath)
+	}
+	// Keep the original link and the contents edited through it.
+	for _, configFile := range []string{c.SourcePath, filepath.Join(Expand(c.Codex.Home), "config.toml")} {
+		if st, e := os.Lstat(configFile); e == nil && st.Mode()&os.ModeSymlink != 0 {
+			real, err := filepath.EvalSymlinks(configFile)
+			if err != nil && !os.IsNotExist(err) {
+				return "", err
+			}
+			if err == nil {
+				paths = append(paths, real)
+			}
+		}
+	}
 	_ = filepath.WalkDir(filepath.Join(Dir(), "mihomo-selections"), func(p string, de os.DirEntry, e error) error {
 		if e == nil && !de.IsDir() && strings.HasSuffix(p, ".json") {
 			paths = append(paths, p)
@@ -389,10 +454,17 @@ func SnapshotCreate(c Config, extra []string) (string, error) {
 	s := Snapshot{Version: 1, Created: time.Now().UTC().Format(time.RFC3339), Note: "Managed file snapshot; external package-manager transactions and sessions are not rolled back."}
 	seen := map[string]bool{}
 	for _, p := range paths {
-		if p == "" || seen[p] {
+		if p == "" {
 			continue
 		}
-		seen[p] = true
+		key, err := resolvedLocation(p)
+		if err != nil {
+			return "", err
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
 		e := SnapshotEntry{Path: p}
 		st, err := os.Lstat(p)
 		if err != nil && !os.IsNotExist(err) {
@@ -429,6 +501,10 @@ func SnapshotCreate(c Config, extra []string) (string, error) {
 	return dir, nil
 }
 func SnapshotRestore(path string, c Config) error {
+	return restoreSnapshot(path, c, nil)
+}
+
+func restoreSnapshot(path string, c Config, preview io.Writer) error {
 	if path == "" {
 		b, e := os.ReadFile(filepath.Join(Dir(), "latest-snapshot"))
 		if e != nil {
@@ -498,6 +574,16 @@ func SnapshotRestore(path string, c Config) error {
 		desired = append(desired, restoreItem{entry, data})
 		previous = append(previous, restoreItem{old, oldData})
 	}
+	if preview != nil {
+		for _, item := range desired {
+			action := Text(c.Language, "restore", "恢复")
+			if !item.entry.Present {
+				action = Text(c.Language, "remove if present", "如果存在则移除")
+			}
+			fmt.Fprintf(preview, "%s  %s\n", action, item.entry.Path)
+		}
+		return nil
+	}
 	for i, item := range desired {
 		if err := restoreFile(item.entry, item.data); err != nil {
 			for j := i; j >= 0; j-- {
@@ -555,9 +641,15 @@ func safeSnapshotTarget(path string, c Config) bool {
 	if err != nil {
 		return false
 	}
-	if c.SourcePath != "" {
-		allowed, e := resolvedLocation(c.SourcePath)
+	for _, configFile := range []string{c.SourcePath, filepath.Join(Expand(c.Codex.Home), "config.toml")} {
+		if configFile == "" {
+			continue
+		}
+		allowed, e := resolvedLocation(configFile)
 		if e == nil && allowed == resolved {
+			return true
+		}
+		if real, e := filepath.EvalSymlinks(configFile); e == nil && real == resolved {
 			return true
 		}
 	}

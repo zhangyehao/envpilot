@@ -1,12 +1,17 @@
 package config
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -15,15 +20,18 @@ import (
 )
 
 type UpdateHistoryEntry struct {
-	Scope     string    `json:"scope,omitempty"`
-	ID        string    `json:"id"`
-	Started   time.Time `json:"started_at"`
-	Finished  time.Time `json:"finished_at,omitempty"`
-	Component string    `json:"component"`
-	Origin    string    `json:"origin"`
-	Before    string    `json:"before,omitempty"`
-	After     string    `json:"after,omitempty"`
-	Status    string    `json:"status"`
+	SubscriptionBefore string    `json:"subscription_before,omitempty"`
+	Host               string    `json:"host,omitempty"`
+	ConfigPath         string    `json:"config,omitempty"`
+	Scope              string    `json:"scope,omitempty"`
+	ID                 string    `json:"id"`
+	Started            time.Time `json:"started_at"`
+	Finished           time.Time `json:"finished_at,omitempty"`
+	Component          string    `json:"component"`
+	Origin             string    `json:"origin"`
+	Before             string    `json:"before,omitempty"`
+	After              string    `json:"after,omitempty"`
+	Status             string    `json:"status"`
 }
 
 func historyScope(c Config) string {
@@ -46,11 +54,7 @@ func includeInstallationHistory(c Config, state *UpdateState) error {
 	for _, file := range files {
 		var e UpdateHistoryEntry
 		b, err := os.ReadFile(file)
-		if err != nil {
-			return err
-		}
-		// A concurrent history-begin may still be writing this new event.
-		if json.Unmarshal(b, &e) != nil || e.Scope != scope || e.Finished.IsZero() {
+		if err != nil || json.Unmarshal(b, &e) != nil || e.Scope != scope || e.Finished.IsZero() {
 			continue
 		}
 		switch e.Status {
@@ -80,6 +84,42 @@ func historyVersion(c Config, root, name string) string {
 	return v
 }
 
+// The subscription has no software version. Fingerprint its effective bytes
+// for this operation only, never storing the URL, configuration or node names.
+func subscriptionRevision(c Config, event string) string {
+	home, _ := os.UserHomeDir()
+	paths := []string{filepath.Join(home, ".config", "mihomo", "config.yaml")}
+	if runtime.GOOS != "windows" {
+		// A shared home can already contain the new subscription while the
+		// current node is still serving its previous private runtime copy.
+		if bin, err := mihomoManagedExecutable(c); err == nil {
+			paths = append(paths, filepath.Join(filepath.Dir(bin), "config.yaml"))
+		}
+	}
+	h := sha256.New()
+	io.WriteString(h, event)
+	for i, path := range paths {
+		st, err := os.Stat(path)
+		if i > 0 && os.IsNotExist(err) {
+			continue
+		}
+		if err != nil || !st.Mode().IsRegular() {
+			return ""
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			return ""
+		}
+		fmt.Fprintf(h, "\x00%d\x00", st.Size())
+		_, err = io.Copy(h, file)
+		file.Close()
+		if err != nil {
+			return ""
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 func BeginUpdateHistory(c Config, root, component string) (string, error) {
 	if component != "subscription" && component != "envpilot" && !containsComponent(Names, component) {
 		return "", fmt.Errorf("E_HISTORY_COMPONENT")
@@ -88,25 +128,49 @@ func BeginUpdateHistory(c Config, root, component string) (string, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}
-	f, err := os.CreateTemp(dir, "event-*.json")
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return "", err
+	}
+	id := "event-" + hex.EncodeToString(nonce[:]) + ".json"
+	host, _ := os.Hostname()
+	cfg := c.SourcePath
+	if cfg == "" {
+		cfg = filepath.Join(Dir(), "config.yaml")
+	}
+	cfg, err := filepath.Abs(cfg)
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
-	if err = f.Chmod(0600); err != nil {
-		return "", err
-	}
-	id := filepath.Base(f.Name())
 	before := historyVersion(c, root, component)
 	origin := "manual"
 	if os.Getenv("ENVPILOT_UPDATE_ORIGIN") == "automatic" {
 		origin = "automatic"
 	}
-	entry := UpdateHistoryEntry{Scope: historyScope(c), ID: id, Started: time.Now().UTC(), Component: component, Origin: origin, Before: before, Status: "in_progress"}
-	err = json.NewEncoder(f).Encode(entry)
-	return id, err
+	entry := UpdateHistoryEntry{Host: host, ConfigPath: cfg, Scope: historyScope(c), ID: id, Started: time.Now().UTC(), Component: component, Origin: origin, Before: before, Status: "in_progress"}
+	if component == "subscription" {
+		entry.SubscriptionBefore = subscriptionRevision(c, id)
+	}
+	b, err := SafeJSON(entry)
+	if err != nil {
+		return "", err
+	}
+	return id, WriteAtomic(filepath.Join(dir, id), b, 0600)
 }
+
+// Future package versions may add YAML fields that this version cannot decode.
+// A self-update event only needs the registered source root to read VERSION.
+func FinishEnvpilotHistory(path, root, id, exitCode string) error {
+	c := Defaults()
+	c.SourcePath = path
+	return finishUpdateHistory(c, root, id, exitCode, true)
+}
+
 func FinishUpdateHistory(c Config, root, id, exitCode string) error {
+	return finishUpdateHistory(c, root, id, exitCode, false)
+}
+
+func finishUpdateHistory(c Config, root, id, exitCode string, selfOnly bool) error {
 	if !regexp.MustCompile(`^event-[A-Za-z0-9]+\.json$`).MatchString(id) {
 		return fmt.Errorf("E_HISTORY_ID")
 	}
@@ -119,11 +183,14 @@ func FinishUpdateHistory(c Config, root, id, exitCode string) error {
 	if err != nil {
 		return err
 	}
+	if selfOnly && (entry.Component != "envpilot" || entry.Scope != historyScope(c)) {
+		return fmt.Errorf("E_HISTORY_CONFIG")
+	}
 	if !entry.Finished.IsZero() {
 		return nil
 	}
 	if entry.Component == "envpilot" {
-		if b, e := os.ReadFile(filepath.Join(Dir(), "command-root")); e == nil {
+		if b, e := os.ReadFile(commandRegistryPath()); e == nil {
 			root = strings.TrimSpace(string(b))
 		}
 	}
@@ -136,6 +203,9 @@ func FinishUpdateHistory(c Config, root, id, exitCode string) error {
 		entry.Status = "failed"
 	case entry.Component == "subscription":
 		entry.Status = "refreshed"
+		if entry.SubscriptionBefore != "" && entry.SubscriptionBefore == subscriptionRevision(c, id) {
+			entry.Status = "unchanged"
+		}
 	case entry.Before == "" && entry.After != "":
 		entry.Status = "installed"
 	case entry.After == "":
@@ -145,13 +215,24 @@ func FinishUpdateHistory(c Config, root, id, exitCode string) error {
 	default:
 		entry.Status = "updated"
 	}
+	entry.SubscriptionBefore = ""
 	b, err = SafeJSON(entry)
 	if err == nil {
 		err = WriteAtomic(p, b, 0600)
 	}
 	return err
 }
-func UpdateHistory(c Config, days int, component, format string) error {
+func UpdateHistory(c Config, days int, component, format, hostFilter, scopeFilter string) error {
+	if scopeFilter != "" && scopeFilter != "all" && scopeFilter != "current" {
+		return fmt.Errorf("history --scope expects all or current")
+	}
+	host, _ := os.Hostname()
+	if hostFilter == "current" {
+		hostFilter = host
+	}
+	if scopeFilter == "current" {
+		scopeFilter = historyScope(c)
+	}
 	if days < 1 || days > 36500 {
 		return fmt.Errorf("history days must be between 1 and 36500")
 	}
@@ -166,16 +247,21 @@ func UpdateHistory(c Config, days int, component, format string) error {
 	cutoff := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
 	for _, file := range files {
 		b, e := os.ReadFile(file)
-		if e != nil {
-			return e
-		}
 		var entry UpdateHistoryEntry
-		if e = json.Unmarshal(b, &entry); e != nil {
-			return fmt.Errorf("E_HISTORY_STATE: %s", filepath.Base(file))
+		if e != nil || json.Unmarshal(b, &entry) != nil || entry.ID != filepath.Base(file) || entry.Started.IsZero() {
+			fmt.Fprintf(os.Stderr, "E_HISTORY_STATE: %s\n", filepath.Base(file))
+			continue
+		}
+		if entry.Host == "" && entry.Scope == historyScope(c) {
+			entry.Host = host
+		}
+		if (hostFilter != "" && !strings.EqualFold(hostFilter, entry.Host)) || (scopeFilter != "" && scopeFilter != "all" && scopeFilter != entry.Scope) {
+			continue
 		}
 		if entry.Started.Before(cutoff) || component != "" && entry.Component != component {
 			continue
 		}
+		entry.SubscriptionBefore = ""
 		entries = append(entries, entry)
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Started.After(entries[j].Started) })
@@ -198,7 +284,7 @@ func UpdateHistory(c Config, days int, component, format string) error {
 		if after == "" {
 			after = "?"
 		}
-		fmt.Printf("%s  %-9s  %s → %s  [%s/%s]\n", entry.Started.Local().Format("2006-01-02 15:04:05"), entry.Component, before, after, origin, status)
+		fmt.Printf("%s  %-9s  %s → %s  [%s/%s]  %s\n", entry.Started.Local().Format("2006-01-02 15:04:05"), entry.Component, before, after, origin, status, entry.Host)
 	}
 	if len(entries) == 0 {
 		fmt.Println(Text(c.Language, "No recorded updates in this period.", "此时间范围内没有更新记录。"))

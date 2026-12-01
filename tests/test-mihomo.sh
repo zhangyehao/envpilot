@@ -291,6 +291,36 @@ ep mihomo update-subscription --file "$fixture/original.yaml" --non-interactive 
 assert_selection "$ENVPILOT_TEST_MIHOMO_NODE"
 cmp "$HOME/.config/mihomo/subscription.url" "$fixture/original-subscription"
 
+printf '[TEST] identical subscription keeps the same running process and history records unchanged\n'
+before_pid="$(cat "$runtime/mihomo.pid")"
+ep mihomo update-subscription --file "$fixture/original.yaml" --non-interactive > "$fixture/unchanged.log" 2>&1
+[ "$before_pid" = "$(cat "$runtime/mihomo.pid")" ]
+grep -F 'Mihomo subscription unchanged' "$fixture/unchanged.log" >/dev/null
+ep updates history --component subscription --json > "$fixture/subscription-history.json"
+python3 - "$fixture/subscription-history.json" <<'PY'
+import json, sys
+events = json.load(open(sys.argv[1], encoding="utf-8"))
+assert max(events, key=lambda e: e["started_at"])["status"] == "unchanged"
+PY
+
+printf '[TEST] a subscription updated by another node refreshes only the stale local runtime\n'
+before_pid="$(cat "$runtime/mihomo.pid")"
+shared="$HOME/.config/mihomo/config.yaml"
+sed -i 's/log-level: warning/log-level: error/' "$shared"
+shared_stat="$(stat -c '%i:%y' "$shared")"
+ep mihomo update-subscription --file "$fixture/import.yaml" --non-interactive > "$fixture/shared-ahead.log" 2>&1
+[ "$(cat "$runtime/mihomo.pid")" != "$before_pid" ]
+[ "$(stat -c '%i:%y' "$shared")" = "$shared_stat" ]
+cmp "$runtime/config.yaml" "$shared"
+assert_selection "$ENVPILOT_TEST_MIHOMO_NODE"
+grep -F 'on this node' "$fixture/shared-ahead.log" >/dev/null
+ep updates history --component subscription --json > "$fixture/shared-history.json"
+python3 - "$fixture/shared-history.json" <<'PY'
+import json, sys
+events = json.load(open(sys.argv[1], encoding="utf-8"))
+assert max(events, key=lambda e: e["started_at"])["status"] == "refreshed"
+PY
+
 printf '[TEST] semantic and YAML failures leave the working configuration and PID unchanged\n'
 before_pid="$(cat "$runtime/mihomo.pid")"
 cp "$HOME/.config/mihomo/config.yaml" "$fixture/before-invalid.yaml"

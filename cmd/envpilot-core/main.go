@@ -15,7 +15,7 @@ import (
 	"github.com/zhangyehao/envpilot/internal/config"
 )
 
-var version = "0.5.1"
+var version = "0.6.0"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -51,6 +51,7 @@ func run(args []string) error {
 	expectedHome := ""
 	runtimeSource, stageMode := "", "0"
 	historyDays, historyComponent := 30, ""
+	historyHost, historyScope := "", ""
 	checkOnly := false
 	stream := false
 	rest := []string{}
@@ -67,12 +68,16 @@ func run(args []string) error {
 			break
 		}
 		switch a {
-		case "--config", "--lang", "--format", "--root", "--shell", "--target", "--socket", "--env-file", "--key-env", "--key-file", "--expected-home", "--source", "--stage-mode", "--days", "--component":
+		case "--config", "--lang", "--format", "--root", "--shell", "--target", "--socket", "--env-file", "--key-env", "--key-file", "--expected-home", "--source", "--stage-mode", "--days", "--component", "--host", "--scope":
 			if i+1 >= len(args) {
 				return fmt.Errorf("%s requires a value", a)
 			}
 			i++
 			switch a {
+			case "--host":
+				historyHost = args[i]
+			case "--scope":
+				historyScope = args[i]
 			case "--days":
 				var err error
 				historyDays, err = strconv.Atoi(args[i])
@@ -125,6 +130,12 @@ func run(args []string) error {
 			os.Exit(child.ExitCode())
 		}
 		return err
+	}
+	if cmd == "codex-lifecycle-lock" {
+		if len(rest) != 1 {
+			return fmt.Errorf("codex-lifecycle-lock requires a timeout in seconds")
+		}
+		return config.LockCodexLifecycle(rest[0])
 	}
 	if cmd == "message" {
 		if lang == "" {
@@ -260,21 +271,56 @@ func run(args []string) error {
 		fmt.Println(config.Text(lang, "Configuration created. Edit it with envpilot config edit, then run envpilot plan. Register maintenance with envpilot updates enable.", "配置已创建。请执行 envpilot config edit 和 envpilot plan；要让维护策略定时运行，请执行 envpilot updates enable。"))
 		return nil
 	}
-	if cmd == "config-edit" {
-		return config.EditConfig(path, overrides, os.Stdout)
+	if cmd == "restore" {
+		return config.RestoreFromSnapshot(path, rest, overrides, os.Stdout)
+	}
+	if cmd == "updates" && len(rest) > 0 && rest[0] == "notices" {
+		return config.MaintenanceNotices(path, lang, format, false)
 	}
 	r, err := config.Load(path, overrides)
 	if err != nil {
+		if cmd == "config-edit" {
+			return config.EditConfig(path, overrides, os.Stdout)
+		}
+		if cmd == "history-finish" && len(rest) == 2 {
+			return config.FinishEnvpilotHistory(r.Path, root, rest[0], rest[1])
+		}
+		if cmd == "updates" && len(rest) > 0 && (rest[0] == "tick" || rest[0] == "status") {
+			if lang == "" {
+				lang = os.Getenv("ENVPILOT_LANG")
+			}
+			return config.InvalidMaintenanceConfig(r.Path, rest[0], format, lang)
+		}
 		return err
 	}
+	if cmd != "config-migrate" && cmd != "refresh" {
+		if err := config.CompleteConfigHandoff(r, root); err != nil {
+			return err
+		}
+	}
 	c := r.Config
+	if c.Updates.Notify && (cmd == "plan" || (cmd == "updates" && len(rest) > 0 && rest[0] == "status" && format != "json")) {
+		if err := config.MaintenanceNotices(r.Path, c.Language, format, true); err != nil {
+			return err
+		}
+	}
 	switch cmd {
+	case "config-edit":
+		return config.EditConfig(path, overrides, os.Stdout)
+	case "install-progress":
+		return config.InstallProgress(r, root, rest, os.Stdout)
 	case "config-migrate":
+		if len(rest) == 1 && rest[0] == "--shell-apply" {
+			return config.MigrateShellConfig(r, root, os.Stdout)
+		}
 		if len(rest) != 1 || (rest[0] != "--preview" && rest[0] != "--apply") {
 			return fmt.Errorf("choose --preview or --apply")
 		}
 		return config.MigrateConfig(r, rest[0] == "--apply", os.Stdout)
 	case "host-preflight":
+		if target == "network" {
+			return config.PrintMaintenanceNetwork(os.Stdout, c, format == "json")
+		}
 		if target != "" {
 			return config.PrintToolPreflight(os.Stdout, r, root, target, format == "json")
 		}
@@ -357,7 +403,7 @@ func run(args []string) error {
 			action = rest[0]
 		}
 		if action == "history" {
-			return config.UpdateHistory(c, historyDays, historyComponent, format)
+			return config.UpdateHistory(c, historyDays, historyComponent, format, historyHost, historyScope)
 		}
 		return config.UpdatesCommand(c, root, r.Path, action, format, overrides)
 	case "secret-export":
@@ -410,6 +456,7 @@ func run(args []string) error {
 		fmt.Printf("%s %s\n", config.Text(c.Language, "Network mode:", "网络模式："), c.Install.Mode)
 		fmt.Printf("%s %t; %s %t\n", config.Text(c.Language, "Shell integration:", "Shell 接入："), c.Shell.Enabled, config.Text(c.Language, "Codex remote:", "Codex 远程运行："), c.Codex.Remote)
 		fmt.Println(config.Text(c.Language, "Existing tools are inspected before installation. User profile content is preserved; managed files are snapshotted before changes. Credentials remain in referenced files/environment.", "安装前检查现有工具；保留用户 profile 内容，修改受管文件前创建快照。凭据保留在引用的文件或环境变量中。"))
+		return config.PrintShellPlan(os.Stdout, c, root, kind, target)
 	case "render":
 		return config.Render(c, root, kind)
 	case "shell":
@@ -424,12 +471,6 @@ func run(args []string) error {
 			return e
 		}
 		fmt.Println(p)
-	case "restore":
-		p := ""
-		if len(rest) > 0 {
-			p = rest[0]
-		}
-		return config.SnapshotRestore(p, c)
 	case "run":
 		if len(rest) == 0 {
 			return fmt.Errorf("run requires a command after --")
