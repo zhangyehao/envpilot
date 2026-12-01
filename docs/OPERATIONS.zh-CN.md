@@ -26,7 +26,7 @@ git push --atomic gitee refs/remotes/origin/main:refs/heads/main "refs/tags/$tag
 printf '待上传附件目录：%s\n' "$out"
 ```
 
-4. 从本机打开 Gitee 发行版，创建或编辑相同标签，沿用 GitHub 的双语说明。选择已校验目录中的全部缺失附件，保存后确认公开下载列表。重试前先核对已有文件的名称、大小和 SHA-256，只补缺项。在本机已配置 Gitee API 凭据时，也可以运行 `python scripts/mirror-release.py "$tag" --mode apply`，脚本使用本机网络，支持断点续传及有限并发。浏览器方式直接使用本机已登录的会话。
+4. 从本机打开 Gitee 发行版，创建或编辑相同标签，沿用 GitHub 的双语说明。选择已校验目录中的全部缺失附件，保存后确认公开下载列表。重试前先核对已有文件的名称、大小和 SHA-256，只补缺项。浏览器使用本机已登录的会话。若本机的凭据管理工具已把 Gitee 令牌注入环境变量 `GITEE_RELEASE_TOKEN`，也可以运行 `python scripts/mirror-release.py "$tag" --mode apply`，通过本机网络并发上传和续传。
 5. **仅在空间不足时，清理所有旧版本的上传附件。** 先对照 GitHub 正式副本逐项核验旧附件的大小和 SHA-256，核验成功后释放空间。保留每个历史标签、发行说明、Gitee 自动源码归档以及 GitHub 的历史附件。可在本机运行 `python scripts/mirror-release.py "$tag" --mode plan` 预估空间，用 `--quota 字节数` 指定实际可用总额度。Gitee 仓库的其他附件也占用额度。
 6. 本机上传完成后，触发只读验收。该工作流核对两站 `main`、标签、公开附件、SHA-256，并用上一版 Linux 平台包实际从两个来源执行自更新。若有缺件，在本机补传后再次核验。
 

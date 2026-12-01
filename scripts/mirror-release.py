@@ -183,7 +183,7 @@ def upload_timeout(size):
 def mutation(method, path, fields=None, upload=None):
     token = os.environ.get("GITEE_RELEASE_TOKEN", "")
     if not token:
-        raise RuntimeError("Set repository secret GITEE_RELEASE_TOKEN with write access to the Gitee mirror")
+        raise RuntimeError("Set GITEE_RELEASE_TOKEN in the local publisher's environment")
     fields = dict(fields or {})
     headers = {"Authorization": "Bearer " + token, "User-Agent": "envpilot-release"}
     data = None
@@ -432,7 +432,7 @@ def mirror(tag, mode, quota, workers=3):
         return
     apply = mode == "apply"
     if apply and not os.environ.get("GITEE_RELEASE_TOKEN"):
-        raise RuntimeError("Configure repository secret GITEE_RELEASE_TOKEN to publish the Gitee mirror")
+        raise RuntimeError("Set GITEE_RELEASE_TOKEN on the publishing machine, or upload through the signed-in local browser")
     assert_latest(tag)
     with tempfile.TemporaryDirectory(prefix="envpilot-mirror-") as work:
         directory = Path(work)
