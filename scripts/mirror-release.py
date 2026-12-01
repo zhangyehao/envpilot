@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+from collections import deque
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import hashlib
 import http.client
 import json
@@ -255,6 +257,51 @@ def upload_asset(tag, release_id, file, asset):
                 raise
 
 
+def upload_missing(tag, release_id, payload, assets, missing, workers):
+    names = deque(sorted(name for name in missing if name != "SHA256SUMS"))
+    pending = set()
+    failure = None
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        while names or pending:
+            while names and len(pending) < workers and failure is None:
+                name = names.popleft()
+                pending.add(pool.submit(upload_asset, tag, release_id, payload / name, assets[name]))
+            if not pending:
+                break
+            completed, pending = wait(pending, return_when=FIRST_COMPLETED)
+            for future in completed:
+                error = future.exception()
+                if error is not None and (failure is None or isinstance(failure, QuotaFull)):
+                    failure = error
+    # All in-flight writes must finish before quota reconciliation or a retry.
+    if failure is not None:
+        raise failure
+    if "SHA256SUMS" in missing:
+        upload_asset(tag, release_id, payload / "SHA256SUMS", assets["SHA256SUMS"])
+
+
+def publish_missing(tag, existing, payload, assets, missing, quota, prune, marker, workers):
+    try:
+        upload_missing(tag, existing["id"], payload, assets, missing, workers)
+    except QuotaFull:
+        if prune:
+            raise
+        # Peers may have finished after the first quota error. Read back that
+        # exact release before the coordinator removes anything or resubmits.
+        assert_latest(tag)
+        current = mirror_inventory()
+        record, uploaded = current[tag]
+        if record["id"] != existing["id"]:
+            raise ValueError("Gitee release identity changed during upload")
+        _, _, remaining = storage_plan(current, tag, assets, quota)
+        for name in uploaded:
+            public_bytes(attachment_url(MIRROR, tag, name), assets[name])
+        cleanup(current, tag, record, marker)
+        upload_missing(tag, record["id"], payload, assets, remaining, workers)
+        return True
+    return prune
+
+
 def prepare_cleanup(releases, target):
     deletions = []
     for tag, (release, files) in releases.items():
@@ -363,7 +410,9 @@ def assert_latest(tag):
         raise ValueError("Only GitHub's latest stable release may replace the Gitee mirror")
 
 
-def mirror(tag, mode, quota):
+def mirror(tag, mode, quota, workers=3):
+    if not 1 <= workers <= 6:
+        raise ValueError("Expected 1 to 6 concurrent Gitee uploads")
     version(tag)
     release = gh_release(tag)
     if release["prerelease"]:
@@ -406,16 +455,8 @@ def mirror(tag, mode, quota):
         if apply and prune:
             assert_latest(tag)
             cleanup(inventory, tag, existing, marker)
-        for name in sorted(missing, key=lambda n: (n == "SHA256SUMS", n)):
-            try:
-                upload_asset(tag, existing["id"], payload / name, assets[name])
-            except QuotaFull:
-                if prune:
-                    raise
-                assert_latest(tag)
-                cleanup(inventory, tag, existing, marker)
-                prune = True
-                upload_asset(tag, existing["id"], payload / name, assets[name])
+        if apply and missing:
+            prune = publish_missing(tag, existing, payload, assets, missing, quota, prune, marker, workers)
         final = mirror_inventory()
         if set(final[tag][1]) != set(assets):
             raise RuntimeError("Gitee asset names differ from GitHub")
@@ -453,8 +494,10 @@ if __name__ == "__main__":
     parser.add_argument("tag")
     parser.add_argument("--mode", choices=("plan", "apply", "verify"), default="plan")
     parser.add_argument("--quota", type=int, default=int(os.environ.get("GITEE_ATTACHMENT_LIMIT_BYTES") or (1 << 30)))
+    parser.add_argument("--upload-workers", type=int, choices=range(1, 7), default=3,
+                        help="parallel Gitee payload uploads (default: 3); SHA256SUMS is uploaded last")
     options = parser.parse_args()
     try:
-        mirror(options.tag, options.mode, options.quota)
+        mirror(options.tag, options.mode, options.quota, options.upload_workers)
     except (RuntimeError, ValueError, OSError, KeyError, subprocess.CalledProcessError) as exc:
         sys.exit(f"Mirror failed: {exc}")
