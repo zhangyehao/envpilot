@@ -208,6 +208,6 @@ command -v python3
 - [Shell 接入](docs/SHELL-CONFIG.zh-CN.md)、[升级与恢复](docs/UPGRADE.zh-CN.md)、[更新与历史](docs/UPDATES.zh-CN.md)。
 - [维护与分支](docs/OPERATIONS.zh-CN.md)：`main` 是已集成代码，标签是不可变发布点；机器人分支承载定期更新 PR，可在合入后重建；已合并的普通开发分支可删除。
 - [架构](docs/ARCHITECTURE.md)、[扩展组件](docs/EXTENDING.zh-CN.md)、[运维指南](docs/ENVPILOT-SKILL.md)、[变更记录](CHANGELOG.md)。
-- GitHub/Gitee 同步代码与标签；平台包以实际附件和校验值为准。Gitee 附件尚不完整时，优先使用 GitHub Release。
+- 维护者从本机向 Gitee 上传发行附件，GitHub Actions 在上传完成后核验两站的下载和升级入口。发布步骤见[维护者备忘](docs/OPERATIONS.zh-CN.md#发布和-gitee-附件额度)。
 
 许可证：MIT。

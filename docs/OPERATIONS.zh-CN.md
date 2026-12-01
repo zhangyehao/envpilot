@@ -13,15 +13,26 @@
 ## 发布和 Gitee 附件额度
 
 1. 更新 `VERSION` 及 `CHANGELOG.md` 中对应版本的中英文说明。CI 同时核验固定的旧 Codex 和当前提交 `manifests/codex.json` 指定的候选稳定版，下载对应官方 Linux 包，校验其独立 SHA-256，并测试真实服务的停止、重启与握手。缓存更新会在临时目录内核对两个 Mihomo 压缩包和两份 GeoIP 数据的上游摘要，再替换本地缓存。发布前在仓库根目录执行 `python scripts/update-mihomo-cache.py --strict` 可离线复核。
-2. 首次启用 Gitee 自动发布时，在 GitHub 仓库 Settings → Secrets and variables → Actions 中设置 `GITEE_RELEASE_TOKEN`。使用对目标 Gitee 仓库有推送和发行版附件管理权限的账号，并仅授予所需仓库访问权限。若由专用维护账号推送，可在仓库变量 `GITEE_RELEASE_USER` 中填其登录名。凭据仅放在仓库 Secret 中。
-3. 推送 `vX.Y.Z` 后，`release-assets` 从该标签的 changelog 提取说明，在 GitHub 发布源码包、平台包、配置工具及 `SHA256SUMS`。已有完整 GitHub 发行版会跳过再次上传。随后 `mirror-release` 同步 Gitee 的分支及不可变标签，上传缺少的附件并回读两站公开下载，逐项校验大小和 SHA-256。最后使用独立 HOME 安装上一版 Linux amd64 平台包，分别从两个来源运行实际 `envpilot self-update`。
-4. Gitee 空间够时保留旧附件。空间不足时只保留当前最新正式版的上传附件。清理前会逐件下载两站对应的旧附件并核对 GitHub 公布的摘要。只删除旧发行版上传的附件，保留标签、发行说明、自动生成的源码归档及 GitHub 附件。目标发行说明中的隐藏标记让中断后的重跑能继续同一轮清理。
+2. 推送正式标签后，GitHub Actions 构建并发布 GitHub 的源码包、平台包、配置工具和 `SHA256SUMS`。**Gitee 发行附件一律从维护者本机上传；GitHub Actions 对 Gitee 只做公开读取和验收。** Gitee 的「强制同步」用于 Git 代码和标签，发行页里另行上传的平台包需要单独传输。
+3. 在本机为每次发布新建一个空目录，下载 GitHub 正式附件并校验。下例中的标签替换为正在发布的版本，在仓库根目录的 Bash、Git Bash 或 WSL 中执行。
 
-Gitee API 提供发行附件的名称与字节数。容量预估采用该仓库全部发行附件的合计，默认上限为 1 GiB；有更低的实际额度或其他仓库附件占用时，在仓库变量 `GITEE_ATTACHMENT_LIMIT_BYTES` 填写可供发行附件使用的总字节数。上传时若 Gitee 明确返回仓库附件总容量不足，同样会进入清理流程。Actions → **mirror-release** 可选择 `plan` 预估额度、`apply` 续传最新发布、`verify` 只校验公开附件及实际升级。缺少凭据、网络失败或镜像未完整时，该任务会报错并可单独重跑。
+```bash
+tag=v0.6.0
+out="$(mktemp -d)"
+gh release download "$tag" --repo zhangyehao/envpilot --dir "$out"
+(cd "$out" && sha256sum -c SHA256SUMS)
+git fetch origin main --tags
+git push --atomic gitee refs/remotes/origin/main:refs/heads/main "refs/tags/$tag:refs/tags/$tag"
+printf '待上传附件目录：%s\n' "$out"
+```
 
-慢速跨境上传按附件大小计算发送时限。一次上传中断时，工作流先重新读取 Gitee 附件清单。已收到的同名文件会校验大小与 SHA-256，缺失时最多再传两次。清单读取失败、已有文件不匹配或重试用尽时，可在 `mirror-release` 选择 `apply` 续传。
+4. 从本机打开 Gitee 发行版，创建或编辑相同标签，沿用 GitHub 的双语说明。选择已校验目录中的全部缺失附件，保存后确认公开下载列表。重试前先核对已有文件的名称、大小和 SHA-256，只补缺项。在本机已配置 Gitee API 凭据时，也可以运行 `python scripts/mirror-release.py "$tag" --mode apply`，脚本使用本机网络，支持断点续传及有限并发。浏览器方式直接使用本机已登录的会话。
+5. **仅在空间不足时，清理所有旧版本的上传附件。** 先对照 GitHub 正式副本逐项核验旧附件的大小和 SHA-256，核验成功后释放空间。保留每个历史标签、发行说明、Gitee 自动源码归档以及 GitHub 的历史附件。可在本机运行 `python scripts/mirror-release.py "$tag" --mode plan` 预估空间，用 `--quota 字节数` 指定实际可用总额度。Gitee 仓库的其他附件也占用额度。
+6. 本机上传完成后，触发只读验收。该工作流核对两站 `main`、标签、公开附件、SHA-256，并用上一版 Linux 平台包实际从两个来源执行自更新。若有缺件，在本机补传后再次核验。
 
-默认同时上传 3 个附件。直接调用镜像脚本时，`--upload-workers 1` 到 `6` 可调整并发数。遇到额度不足，协调程序暂停派发、等在途上传结束，再核对已到达的附件并执行清理。所有包上传完成后才发送 `SHA256SUMS`。
+```bash
+gh workflow run mirror-release.yml --repo zhangyehao/envpilot --ref main -f tag="$tag"
+```
 
 ## 分支用途与清理
 

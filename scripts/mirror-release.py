@@ -449,9 +449,11 @@ def mirror(tag, mode, quota, workers=3):
                 "target_commitish": git("rev-parse", f"{tag}^{{}}"), "prerelease": "false"})
             if existing["tag_name"] != tag:
                 raise ValueError("Unexpected Gitee release identity")
-        # Refuse to touch older uploads when the target already contains mismatching bytes.
-        for name in uploaded:
-            public_bytes(attachment_url(MIRROR, tag, name), assets[name])
+        # Local publication checks existing files before any cleanup or write.
+        # The read-only audit checks every asset once below.
+        if apply:
+            for name in uploaded:
+                public_bytes(attachment_url(MIRROR, tag, name), assets[name])
         if apply and prune:
             assert_latest(tag)
             cleanup(inventory, tag, existing, marker)
@@ -469,9 +471,13 @@ def mirror(tag, mode, quota, workers=3):
                 retained = final[old_tag][0]
                 if any(old_release.get(key) != retained.get(key) for key in ("id", "name", "tag_name", "body")):
                     raise RuntimeError(f"Historical release metadata changed at {old_tag}")
-        for name, asset in assets.items():
+        def verify_public(name):
+            asset = assets[name]
             public_bytes(attachment_url(MIRROR, tag, name), asset)
             print(f"Verified at both sites: {name}", flush=True)
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            for _ in pool.map(verify_public, assets):
+                pass
         prior = previous_release(tag)
         if prior:
             name = f"envpilot-{prior[1:]}-linux-amd64.tar.gz"
