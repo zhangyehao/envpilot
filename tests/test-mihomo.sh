@@ -314,6 +314,12 @@ ep mihomo update-subscription --file "$fixture/import.yaml" --non-interactive > 
 cmp "$runtime/config.yaml" "$shared"
 assert_selection "$ENVPILOT_TEST_MIHOMO_NODE"
 grep -F 'on this node' "$fixture/shared-ahead.log" >/dev/null
+ep updates history --component subscription --json > "$fixture/shared-history.json"
+python3 - "$fixture/shared-history.json" <<'PY'
+import json, sys
+events = json.load(open(sys.argv[1], encoding="utf-8"))
+assert max(events, key=lambda e: e["started_at"])["status"] == "refreshed"
+PY
 
 printf '[TEST] semantic and YAML failures leave the working configuration and PID unchanged\n'
 before_pid="$(cat "$runtime/mihomo.pid")"

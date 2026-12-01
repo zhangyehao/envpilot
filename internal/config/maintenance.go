@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
@@ -337,7 +336,7 @@ func (u updateRunner) check(c Config, root, path string, r UpdateResult, p Updat
 	if name == "models" || name == "subscription" {
 		before := ""
 		if name == "subscription" {
-			before = subscriptionRevision("")
+			before = subscriptionRevision(c, "")
 		}
 		if err := u.verify(name == "subscription"); err != nil {
 			return r, err
@@ -348,7 +347,7 @@ func (u updateRunner) check(c Config, root, path string, r UpdateResult, p Updat
 		r.Status = "checked"
 		if name == "subscription" {
 			r.Status = "refreshed"
-			if before != "" && before == subscriptionRevision("") {
+			if before != "" && before == subscriptionRevision(c, "") {
 				r.Status = "unchanged"
 			}
 		}
@@ -434,7 +433,7 @@ func (u updateRunner) check(c Config, root, path string, r UpdateResult, p Updat
 		return actionError(r, err, "E_UPDATE_APPLY"), nil
 	}
 	if name == "envpilot" {
-		if b, e := os.ReadFile(filepath.Join(Dir(), "command-root")); e == nil {
+		if b, e := os.ReadFile(commandRegistryPath()); e == nil {
 			root = strings.TrimSpace(string(b))
 		}
 	}

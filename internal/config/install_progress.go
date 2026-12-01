@@ -16,17 +16,21 @@ import (
 // A journal represents one explicit installation. The old per-component "done"
 // file cannot tell us which components an interrupted command was asked to install.
 type installJournal struct {
-	Action    string   `json:"action"`
-	Mode      string   `json:"mode"`
-	Prefix    string   `json:"prefix"`
-	Asset     string   `json:"asset,omitempty"`
-	Remaining []string `json:"remaining"`
+	Action       string   `json:"action"`
+	Mode         string   `json:"mode"`
+	Prefix       string   `json:"prefix"`
+	Asset        string   `json:"asset,omitempty"`
+	Distribution string   `json:"conda_distribution,omitempty"`
+	Remaining    []string `json:"remaining"`
 }
 
 var journalName = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}\.[0-9]{9}\.json$`)
 
 func (j installJournal) valid() bool {
 	if (j.Action != "install" && j.Action != "update" && j.Action != "apply") || (j.Mode != "online" && j.Mode != "offline") || j.Prefix == "" {
+		return false
+	}
+	if j.Distribution != "" && j.Distribution != "miniconda" && j.Distribution != "anaconda" {
 		return false
 	}
 	seen := map[string]bool{}
@@ -90,6 +94,9 @@ func InstallProgress(r Resolved, root string, args []string, out io.Writer) erro
 			return fmt.Errorf("E_INSTALL_PROGRESS: start ACTION asset=PATH [STAGES...]")
 		}
 		j := installJournal{Action: args[1], Mode: r.Config.Install.Mode, Prefix: Expand(r.Config.Install.Prefix), Asset: strings.TrimPrefix(args[2], "asset="), Remaining: args[3:]}
+		if containsComponent(j.Remaining, "conda") || containsComponent(j.Remaining, "mamba") {
+			j.Distribution = r.Config.Conda.Distribution
+		}
 		if !j.valid() {
 			return fmt.Errorf("E_INSTALL_PROGRESS: invalid installation plan")
 		}
@@ -151,6 +158,9 @@ func InstallProgress(r Resolved, root string, args []string, out io.Writer) erro
 	for _, stage := range j.Remaining {
 		cmd := journalCommand(j, stage, root, r.Path, containsComponent(args[1:], "--yes"), containsComponent(args[1:], "--non-interactive"))
 		cmd.Env = append(os.Environ(), "ENVPILOT_RESUMING_INSTALL=1", "ENVPILOT_UPDATE_LOCK_HELD=1")
+		if j.Distribution != "" && (stage == "conda" || stage == "mamba") {
+			cmd.Env = append(cmd.Env, "ENVPILOT_CONDA_DISTRIBUTION="+j.Distribution, "ENVPILOT_MANAGED_ENVPILOT_CONDA_DISTRIBUTION=")
+		}
 		if j.Action == "apply" {
 			cmd.Env = append(cmd.Env, "EP_CONFIG_APPLY=1")
 		}

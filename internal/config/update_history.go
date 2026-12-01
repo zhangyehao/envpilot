@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -85,22 +86,36 @@ func historyVersion(c Config, root, name string) string {
 
 // The subscription has no software version. Fingerprint its effective bytes
 // for this operation only, never storing the URL, configuration or node names.
-func subscriptionRevision(event string) string {
+func subscriptionRevision(c Config, event string) string {
 	home, _ := os.UserHomeDir()
-	path := filepath.Join(home, ".config", "mihomo", "config.yaml")
-	st, err := os.Stat(path)
-	if err != nil || !st.Mode().IsRegular() {
-		return ""
+	paths := []string{filepath.Join(home, ".config", "mihomo", "config.yaml")}
+	if runtime.GOOS != "windows" {
+		// A shared home can already contain the new subscription while the
+		// current node is still serving its previous private runtime copy.
+		if bin, err := mihomoManagedExecutable(c); err == nil {
+			paths = append(paths, filepath.Join(filepath.Dir(bin), "config.yaml"))
+		}
 	}
-	file, err := os.Open(path)
-	if err != nil {
-		return ""
-	}
-	defer file.Close()
 	h := sha256.New()
 	io.WriteString(h, event)
-	if _, err := io.Copy(h, file); err != nil {
-		return ""
+	for i, path := range paths {
+		st, err := os.Stat(path)
+		if i > 0 && os.IsNotExist(err) {
+			continue
+		}
+		if err != nil || !st.Mode().IsRegular() {
+			return ""
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			return ""
+		}
+		fmt.Fprintf(h, "\x00%d\x00", st.Size())
+		_, err = io.Copy(h, file)
+		file.Close()
+		if err != nil {
+			return ""
+		}
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -134,7 +149,7 @@ func BeginUpdateHistory(c Config, root, component string) (string, error) {
 	}
 	entry := UpdateHistoryEntry{Host: host, ConfigPath: cfg, Scope: historyScope(c), ID: id, Started: time.Now().UTC(), Component: component, Origin: origin, Before: before, Status: "in_progress"}
 	if component == "subscription" {
-		entry.SubscriptionBefore = subscriptionRevision(id)
+		entry.SubscriptionBefore = subscriptionRevision(c, id)
 	}
 	b, err := SafeJSON(entry)
 	if err != nil {
@@ -175,7 +190,7 @@ func finishUpdateHistory(c Config, root, id, exitCode string, selfOnly bool) err
 		return nil
 	}
 	if entry.Component == "envpilot" {
-		if b, e := os.ReadFile(filepath.Join(Dir(), "command-root")); e == nil {
+		if b, e := os.ReadFile(commandRegistryPath()); e == nil {
 			root = strings.TrimSpace(string(b))
 		}
 	}
@@ -188,7 +203,7 @@ func finishUpdateHistory(c Config, root, id, exitCode string, selfOnly bool) err
 		entry.Status = "failed"
 	case entry.Component == "subscription":
 		entry.Status = "refreshed"
-		if entry.SubscriptionBefore != "" && entry.SubscriptionBefore == subscriptionRevision(id) {
+		if entry.SubscriptionBefore != "" && entry.SubscriptionBefore == subscriptionRevision(c, id) {
 			entry.Status = "unchanged"
 		}
 	case entry.Before == "" && entry.After != "":

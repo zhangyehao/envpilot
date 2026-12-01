@@ -101,7 +101,7 @@ ep_history_begin()
 ep_install_progress_done()
 {
     if [ -n "${EP_INSTALL_OPERATION:-}" ]; then
-        ep_core install-progress -- done "$EP_INSTALL_OPERATION" "$1"
+        ep_core install-progress -- 'done' "$EP_INSTALL_OPERATION" "$1"
     fi
 }
 

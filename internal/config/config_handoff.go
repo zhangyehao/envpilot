@@ -6,8 +6,19 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
+
+// Bash's stable command reads a fixed registry, including when the selected
+// config directory is external. PowerShell's wrapper embeds its config dir.
+func commandRegistryPath() string {
+	if runtime.GOOS != "windows" {
+		home, _ := os.UserHomeDir()
+		return filepath.Join(home, ".config", "envpilot", "command-root")
+	}
+	return filepath.Join(Dir(), "command-root")
+}
 
 func sameDirectory(a, b string) bool {
 	left, err := os.Stat(a)
@@ -20,7 +31,7 @@ func sameDirectory(a, b string) bool {
 func MigrateShellConfig(r Resolved, root string, out io.Writer) error {
 	if os.Getenv("EP_CONFIG_APPLY") == "1" && os.Getenv("ENVPILOT_UPDATE_LOCK_HELD") == "1" {
 		home, err := os.UserHomeDir()
-		before, _ := os.ReadFile(filepath.Join(Dir(), "command-root"))
+		before, _ := os.ReadFile(commandRegistryPath())
 		previous := strings.TrimSpace(string(before))
 		version, _ := os.ReadFile(filepath.Join(previous, "VERSION"))
 		releases := filepath.Join(home, ".local", "share", "envpilot", "releases")
@@ -65,7 +76,7 @@ func CompleteConfigHandoff(r Resolved, root string) error {
 		if e != nil {
 			return e
 		}
-		registered, e := os.ReadFile(filepath.Join(Dir(), "command-root"))
+		registered, e := os.ReadFile(commandRegistryPath())
 		if e != nil || !sameDirectory(root, strings.TrimSpace(string(registered))) || !sameDirectory(root, string(marked)) {
 			return e
 		}

@@ -506,6 +506,14 @@ ep_setup_command()
     printf '%s\n' "$ENVPILOT_ROOT" > "$tmp"
     chmod 600 "$tmp"
     mv -f "$tmp" "$registry"
+    # Older package updaters consult the config directory to finish their history.
+    if [ -n "${ENVPILOT_CONFIG_DIR:-}" ] && ! [ "$ENVPILOT_CONFIG_DIR" -ef "$(dirname "$registry")" ]; then
+        mkdir -p "$ENVPILOT_CONFIG_DIR"
+        tmp="$(mktemp "$ENVPILOT_CONFIG_DIR/command-root.tmp.XXXXXX")" || return 1
+        printf '%s\n' "$ENVPILOT_ROOT" > "$tmp"
+        chmod 600 "$tmp"
+        mv -f "$tmp" "$ENVPILOT_CONFIG_DIR/command-root"
+    fi
     tmp="$(mktemp "$target.tmp.XXXXXX")" || return 1
     cp "$ENVPILOT_ROOT/templates/envpilot-command.sh" "$tmp"
     chmod 700 "$tmp"

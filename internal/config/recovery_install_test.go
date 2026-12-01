@@ -51,6 +51,43 @@ func TestRestoreWithDamagedConfig(t *testing.T) {
 	}
 }
 
+func TestRecoverSymlinkedConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("ENVPILOT_CONFIG_DIR", filepath.Join(home, "settings"))
+	file := filepath.Join(t.TempDir(), "preferences.yaml")
+	link := filepath.Join(home, "config.yaml")
+	if err := os.WriteFile(file, []byte("version: 1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(file, link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		t.Fatal(err)
+	}
+	r, err := Load(link, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SnapshotCreate(r.Config, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("broken: ["), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreFromSnapshot(link, nil, nil, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if actual, err := os.Readlink(link); err != nil || actual != file {
+		t.Fatal(actual, err)
+	}
+	if data, err := os.ReadFile(file); err != nil || string(data) != "version: 1\n" {
+		t.Fatal(string(data), err)
+	}
+}
+
 func TestResumeOnlyRemainingOriginalStages(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

@@ -640,7 +640,7 @@ main()
         plan) ep_plan_config; return ;;
         restore) run_restore; return ;;
 
-        apply|apply-shell|install|update|upgrade|setup-command|restore|rollback|shell|self-update|snapshot|run|mihomo|codex|resume|reset) ep_config_load || return ;;
+        apply|apply-shell|install|update|upgrade|setup-command|rollback|shell|self-update|snapshot|run|mihomo|codex|resume|reset) ep_config_load || return ;;
         *) ep_unknown_command "$EP_COMMAND" ;;
     esac
     case "$EP_COMMAND" in

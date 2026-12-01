@@ -29,6 +29,7 @@ var commandWords = map[string]string{
 	"mihomo update-subscription": "--file --network", "--network": "auto direct proxy",
 	"shell": "install remove", "updates": "check disable enable history notices run status", "updates history": "--component --days --host --scope --json",
 	"doctor": "--json", "preflight": "git network python --json", "--lang": "auto en zh-CN", "--mode": "offline online",
+	"restore": "--preview", "resume": "--yes --non-interactive",
 }
 
 func CommandCandidates(context []string, word string, fuzzy bool) []string {
