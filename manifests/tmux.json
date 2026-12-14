@@ -22,11 +22,11 @@
     ]
   },
   "latest": {
-    "version": "3.7c",
-    "name": "tmux 3.7c",
-    "published_at": "2026-08-17T12:53:48Z",
-    "html_url": "https://github.com/tmux/tmux/releases/tag/3.7c",
-    "checked_at": "2026-09-15T11:19:52Z",
+    "version": "3.8a",
+    "name": "tmux 3.8a",
+    "published_at": "2026-12-09T14:19:27Z",
+    "html_url": "https://github.com/tmux/tmux/releases/tag/3.8a",
+    "checked_at": "2026-12-14T19:13:30Z",
     "note": "source_versions remain pinned until maintainer review"
   }
 }
