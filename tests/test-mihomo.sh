@@ -176,9 +176,17 @@ expect_failure "$fixture/json-input.log" E_INPUT_REQUIRED mihomo select --json
 
 printf '[TEST] a missing managed binary never leads to taking over an external service\n'
 mkdir -p "$fixture/external"
-cp "$(command -v sleep)" "$fixture/external/mihomo"
-"$fixture/external/mihomo" 180 &
+# A multi-call coreutils binary dispatches by argv[0] and cannot be
+# renamed from sleep to mihomo. Block in the renamed shell's own builtin.
+cp "$(command -v bash)" "$fixture/external/mihomo"
+mkfifo "$fixture/external/wait"
+"$fixture/external/mihomo" --noprofile --norc -c 'read -r -t 180 _' <>"$fixture/external/wait" &
 external_pid=$!
+for _ in {1..50}; do
+    [ "$(readlink "/proc/$external_pid/exe" || true)" != "$fixture/external/mihomo" ] || break
+    sleep 0.05
+done
+[ "$(readlink "/proc/$external_pid/exe")" = "$fixture/external/mihomo" ]
 mv "$HOME/software/mihomo/mihomo" "$fixture/managed"
 for action in update install; do
     expect_failure "$fixture/external-$action.log" E_MIHOMO_UNMANAGED "$action" mihomo --mode offline --yes --non-interactive

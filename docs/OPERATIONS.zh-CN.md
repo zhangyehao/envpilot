@@ -17,7 +17,7 @@
 3. 在本机为每次发布新建一个空目录，下载 GitHub 正式附件并校验。下例中的标签替换为正在发布的版本，在仓库根目录的 Bash、Git Bash 或 WSL 中执行。
 
 ```bash
-tag=v0.6.0
+tag="v$(cat VERSION)"
 out="$(mktemp -d)"
 gh release download "$tag" --repo zhangyehao/envpilot --dir "$out"
 (cd "$out" && sha256sum -c SHA256SUMS)
