@@ -2121,6 +2121,67 @@ test ! -f "$tmp_apply_home/.config/secrets/api.env"
 grep -q '# >>> envpilot >>>' "$tmp_apply_home/.bashrc"
 rm -rf "$tmp_apply_home"
 
+echo "[TEST] Conda checks the version before and after updating base"
+(
+    tmp_conda_update="$(mktemp -d)"
+    trap 'rm -rf "$tmp_conda_update"' EXIT
+    export ENVPILOT_CONFIG_DIR="$tmp_conda_update"
+    ENVPILOT_ROOT="$ROOT"
+    . "$ROOT/lib/common.sh"
+    . "$ROOT/components/conda.sh"
+    EP_MODE=online
+    EP_ASSUME_YES=1
+    ep_init
+    ep_write_condarc() { :; }
+    ep_core() { [ "$3" = condarc ] || grep -q '"success":true'; }
+    cat > "$tmp_conda_update/conda" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" = --version ]; then
+    if [ -f "$ENVPILOT_CONFIG_DIR/applied" ]; then
+        case "$scenario" in
+            upgraded) echo 'conda 26.11.1'; exit 0 ;;
+            failed) echo 'conda 26.11.1'; exit 11 ;;
+            empty) exit 0 ;;
+        esac
+    elif [ "$scenario" = invalid ]; then
+        echo 'not a version'
+        exit 0
+    fi
+    echo 'conda 25.7.0'
+    exit 0
+fi
+case "$*" in
+    'update -n base -y --solver classic conda --dry-run --json') echo '{"success":true}' ;;
+    'update -n base -y --solver classic conda') : > "$ENVPILOT_CONFIG_DIR/applied" ;;
+    *) exit 13 ;;
+esac
+EOF
+    chmod +x "$tmp_conda_update/conda"
+    for scenario in invalid failed empty unchanged upgraded; do
+        export scenario
+        rm -f "$tmp_conda_update/applied" "$EP_STATE_FILE"
+        ep_report_start update conda
+        if (ep_update_conda "$tmp_conda_update/conda") >"$tmp_conda_update/log" 2>&1; then
+            case "$scenario" in
+                unchanged) grep -q '"status": "unchanged"' "$EP_REPORT_FILE" ;;
+                upgraded) grep -q '"status": "updated"' "$EP_REPORT_FILE" ;;
+                *) exit 1 ;;
+            esac
+            test -f "$tmp_conda_update/applied"
+            ep_state_is_done conda
+        else
+            case "$scenario" in
+                invalid) test ! -f "$tmp_conda_update/applied" ;;
+                failed|empty) test -f "$tmp_conda_update/applied" ;;
+                *) exit 1 ;;
+            esac
+            grep -q '"status": "failed"' "$EP_REPORT_FILE"
+            test ! -f "$EP_STATE_FILE"
+        fi
+        ep_report_finish
+    done
+)
+
 echo "[TEST] mamba uses clean mirror-only Conda configuration"
 grep -q '^default_channels: \[\]$' "$ROOT/templates/condarc"
 ! grep -q -- '-c conda-forge' "$ROOT/components/mamba.sh" "$ROOT/manifests/mamba.json" "$ROOT/envpilot.ps1"
@@ -2154,9 +2215,18 @@ fi
     printf 'CONDARC=%s\n' "${CONDARC-unset}"
     printf 'args=%s\n' "$*"
 } > "$HOME/conda-invocation.txt"
+if [ "$1" = update ]; then
+    case "$(cat "$HOME/update-result")" in
+        fail) exit 39 ;;
+        unchanged) exit 0 ;;
+        upgraded) printf '2.9.0\n' > "$HOME/mamba-version"; exit 0 ;;
+        broken) : > "$HOME/mamba-version"; exit 0 ;;
+    esac
+fi
+printf '2.8.1\n' > "$HOME/mamba-version"
 cat > "$(dirname "$0")/mamba" <<'MAMBA'
 #!/usr/bin/env bash
-printf '2.8.1\n'
+cat "$HOME/mamba-version"
 MAMBA
 chmod +x "$(dirname "$0")/mamba"
 exit 39
@@ -2220,6 +2290,45 @@ if compgen -G "$tmp_mamba/.condarc.bak.*" >/dev/null; then
     exit 1
 fi
 grep -q 'defaults' "$tmp_mamba/software/miniconda3/.condarc"
+
+echo "[TEST] mamba updates distinguish a failed transaction, no change, a real upgrade and failed verification"
+(
+    HOME="$tmp_mamba"
+    ENVPILOT_ROOT="$ROOT"
+    . "$ROOT/lib/common.sh"
+    . "$ROOT/lib/platform.sh"
+    . "$ROOT/components/conda.sh"
+    . "$ROOT/components/mamba.sh"
+    BASHRC_CONDA_PRIMARY_PREFIX="$tmp_mamba/software/miniconda3"
+    EP_OS=linux
+    EP_ASSUME_YES=1
+    EP_UPGRADE=1
+    ep_init
+    for outcome in fail unchanged upgraded broken; do
+        printf '%s\n' "$outcome" > "$HOME/update-result"
+        ep_report_start update mamba
+        if (ep_install_mamba) >"$HOME/update-$outcome.out" 2>&1; then
+            case "$outcome" in
+                unchanged) grep -q '"status": "unchanged"' "$EP_REPORT_FILE" ;;
+                upgraded)
+                    grep -q '"status": "updated"' "$EP_REPORT_FILE"
+                    grep -q '"version": "2.9.0"' "$EP_REPORT_FILE"
+                    ;;
+                *) exit 1 ;;
+            esac
+        else
+            case "$outcome" in
+                fail) grep -q 'conda exit 39' "$HOME/update-fail.out" ;;
+                broken) grep -q 'version verification failed' "$HOME/update-broken.out" ;;
+                *) exit 1 ;;
+            esac
+            grep -q '"status": "failed"' "$EP_REPORT_FILE"
+        fi
+        ep_report_finish
+        grep -q '^args=update -n base -y --override-channels -c https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud/conda-forge --solver classic mamba$' "$HOME/conda-invocation.txt"
+    done
+    cmp -s "$HOME/.condarc.before" "$HOME/.condarc"
+)
 
 tmp_solver_prefix="$(mktemp -d)"
 mkdir -p "$tmp_solver_prefix/bin" "$tmp_solver_prefix/lib/python3.11/site-packages/conda_libmamba_solver"

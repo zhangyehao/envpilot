@@ -77,7 +77,9 @@ Linux 的 cron 服务必须在运行；systemd 用户实例是否在退出登录
 
 定时任务只处理 `updates.components` 中已经安装的组件。受管 Git/Python、Mihomo、GitHub CLI、tmux，以及已有 Conda/Mamba 和 Codex 使用各自的升级路径。外部或系统安装显示 `external`，交给原包管理器维护；不会偷偷取得管理员权限或替换系统目录。
 
-Git/tmux 的在线更新查询上游稳定版；受管 Python 选择匹配平台的稳定资源。Conda/Mamba 由现有环境的解析器选择兼容版本。上游有新版但安装器保留当前兼容版本时显示 `compatible`，不谎报已升级。开发版/预发布版不自动降级；新组件由 `install` 或 `apply` 显式安装。
+Git/tmux 的在线更新查询上游稳定版；受管 Python 选择匹配平台的稳定资源。开发版/预发布版不自动降级；新组件由 `install` 或 `apply` 显式安装。
+
+在 Unix 上，已安装且可用的 Conda 和 Mamba 分别用 `conda update -n base conda` 和 `conda update -n base mamba` 请求升级，由现有环境的求解器选择版本。Mamba 沿用安装时指定的镜像。更新命令失败时，即使旧版 Mamba 仍能运行，也会记录失败。命令成功但版本没变时，状态为 `unchanged`（旧记录的 `compatible` 也按此显示），不推进最近安装时间。它不说明已达到最高兼容版本。排查时可先用相同频道、相同求解器执行 `conda install -n base --dry-run 'conda=X.Y.Z' 'mamba=A.B.C'`，将示例版本换为目标版本，检查冲突及拟移除、降级的软件包。
 
 所有 envpilot 安装/更新共用进程锁；并发运行会返回 `E_UPDATE_BUSY`，崩溃后锁自动释放。Git 自更新遇到本地修改或分叉停止；旧源码/配置保留。发布包更新校验 SHA-256。共享 home 时在 updates.maintenance_host 指定负责写入持久安装的节点，并在其上登记任务。需要自动核验本地 Codex 的其他节点可分别登记；登记脚本和运行记录按节点保存。
 

@@ -91,6 +91,12 @@ func readUpdateState(path string) (UpdateState, error) {
 	}
 	if err == nil {
 		err = json.Unmarshal(b, &state)
+		// Older releases used "compatible" for all successful no-op installs.
+		for i := range state.Results {
+			if state.Results[i].Status == "compatible" {
+				state.Results[i].Status = "unchanged"
+			}
+		}
 	}
 	return state, err
 }

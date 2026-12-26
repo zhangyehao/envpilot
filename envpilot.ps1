@@ -761,6 +761,20 @@ function Install-Condarc([string]$Path, [string]$Template) {
     } finally { Remove-Item -LiteralPath $temporary -ErrorAction SilentlyContinue }
 }
 
+function Get-BaseCondaVersion([string]$Executable, [string]$Condarc, [string]$Stage) {
+    try {
+        $version = (Invoke-CleanConda $Executable $Condarc @('--version') | Out-String).Trim()
+        if ($version -match '^conda\s+([0-9]+(\.[0-9]+)+[a-z0-9_.!+-]*)$') { return "conda $($Matches[1])" }
+    } catch {
+        # A failing command can still print a plausible version.
+        Write-Warn $_.Exception.Message
+    }
+    $message = "Could not verify the Conda version $Stage the update."
+    Add-ReportEvent "conda" "failed" $message "" $Condarc $Executable
+    Save-Report "update" $Component
+    Stop-Envpilot $message
+}
+
 function Install-Conda {
     $condarc = Join-Path $HOME ".condarc"
     $template = Join-Path $Script:Root "templates/condarc"
@@ -780,14 +794,15 @@ function Install-Conda {
         }
     }
     if ($condaPath) {
-        $beforeVersion = (Invoke-CleanConda $condaPath $condarc @('--version') | Out-String).Trim()
         if (-not $Script:Upgrade) {
+            $beforeVersion = (Invoke-CleanConda $condaPath $condarc @('--version') | Out-String).Trim()
             Add-ReportEvent "conda" "skipped" "already installed; use update conda to refresh" $beforeVersion "" $condaPath
             Mark-StateDone "conda"
             return
         }
+        $beforeVersion = Get-BaseCondaVersion $condaPath $condarc "before"
         Write-Info "Current Conda: $beforeVersion at $condaPath"
-        Write-Info "Update strategy: let Conda resolve the newest compatible base package for this Windows installation."
+        Write-Info "Conda will resolve dependencies for the base conda package."
         if ($Mode -eq "offline") {
             Write-Warn "Offline mode cannot resolve a newer Conda package; keeping $beforeVersion."
             Add-ReportEvent "conda" "skipped" "offline update requires a prepared package cache" $beforeVersion "" $condaPath
@@ -803,15 +818,20 @@ function Install-Conda {
         $core = Get-EnvpilotCore
         $plan | & $core conda-preview -- packages
         if ($LASTEXITCODE -ne 0) { Stop-Envpilot "Could not read the Conda dry-run result." }
-        if (-not (Confirm-Step "Update the Conda base command to the newest compatible package?" $true)) {
+        if (-not (Confirm-Step "Update the conda package in base?" $true)) {
             Add-ReportEvent "conda" "skipped" "user declined update" $beforeVersion "" $condaPath
             return
         }
         Install-Condarc $condarc $template
         Invoke-CleanConda $condaPath $condarc @('update','-n','base','-y','conda')
-        $afterVersion = (Invoke-CleanConda $condaPath $condarc @('--version') | Out-String).Trim()
-        Add-ReportEvent "conda" "updated" "resolved newest compatible base conda package" $afterVersion $condarc $condaPath
+        $afterVersion = Get-BaseCondaVersion $condaPath $condarc "after"
         Mark-StateDone "conda"
+        if ($afterVersion -eq $beforeVersion) {
+            Add-ReportEvent "conda" "unchanged" "Conda version unchanged after conda update" $afterVersion $condarc $condaPath
+            Write-Info "Conda version unchanged: $afterVersion"
+            return
+        }
+        Add-ReportEvent "conda" "updated" "verified Conda version change in base" $afterVersion $condarc $condaPath
         Write-Info "Conda update complete: $beforeVersion -> $afterVersion"
         return
     }

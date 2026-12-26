@@ -345,14 +345,25 @@ ep_write_condarc()
     if [ -n "$conda_path" ]; then ep_prune_conda_default_seed_config "$conda_path"; fi
 }
 
+ep_base_conda_version()
+{
+    local output
+    output="$(ep_run_conda_clean "$1" --version 2>/dev/null)" || return 1
+    [[ "$output" =~ ^conda[[:space:]]+([0-9]+([.][0-9]+)+[[:alnum:]_.!+-]*)[[:space:]]*$ ]] || return 1
+    printf 'conda %s' "${BASH_REMATCH[1]}"
+}
+
 ep_update_conda()
 {
     local conda_path="$1"
     local before_version after_version solver preview_config
-    before_version="$(ep_run_conda_clean "$conda_path" --version 2>/dev/null || true)"
+    if ! before_version="$(ep_base_conda_version "$conda_path")"; then
+        ep_report_event conda failed "could not verify Conda version before update" "" "$HOME/.condarc" "$conda_path"
+        ep_die "Could not verify the Conda version before the update."
+    fi
     ep_log "Component: conda"
-    ep_log "Current Conda: ${before_version:-unknown} at $conda_path"
-    ep_log "Update strategy: let Conda resolve the newest compatible base conda package for this platform."
+    ep_log "Current Conda: $before_version at $conda_path"
+    ep_log "Conda will resolve dependencies for the base conda package."
     solver="$(ep_conda_preferred_solver "$conda_path")"
     ep_log "Conda update solver: $solver"
 
@@ -376,7 +387,7 @@ ep_update_conda()
     ); then
         ep_die "Conda could not preview the base transaction. Run conda update -n base conda --dry-run to inspect the solver on this host."
     fi
-    ep_confirm "Update the Conda base command to the newest compatible package?" "yes" || {
+    ep_confirm "Update the conda package in base?" "yes" || {
         ep_report_event conda skipped "user declined update" "$before_version" "" "$conda_path"
         return 0
     }
@@ -385,10 +396,18 @@ ep_update_conda()
         ep_report_event conda failed "conda self-update failed" "$before_version" "$HOME/.condarc" "$conda_path"
         ep_die "Conda update failed. The existing installation remains at $conda_path."
     fi
-    after_version="$(ep_run_conda_clean "$conda_path" --version 2>/dev/null || true)"
+    if ! after_version="$(ep_base_conda_version "$conda_path")"; then
+        ep_report_event conda failed "could not verify Conda version after update" "" "$HOME/.condarc" "$conda_path"
+        ep_die "Could not verify the Conda version after the update."
+    fi
     ep_state_mark_done conda
-    ep_report_event conda updated "resolved newest compatible base conda package" "$after_version" "$HOME/.condarc" "$conda_path"
-    ep_log "Conda update complete: ${before_version:-unknown} -> ${after_version:-unknown}"
+    if [ "$after_version" = "$before_version" ]; then
+        ep_report_event conda unchanged "Conda version unchanged after conda update" "$after_version" "$HOME/.condarc" "$conda_path"
+        ep_log "Conda version unchanged: $after_version"
+        return 0
+    fi
+    ep_report_event conda updated "verified Conda version change in base" "$after_version" "$HOME/.condarc" "$conda_path"
+    ep_log "Conda update complete: $before_version -> $after_version"
 }
 
 ep_install_conda()

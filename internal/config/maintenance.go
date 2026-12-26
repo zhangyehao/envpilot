@@ -438,15 +438,21 @@ func (u updateRunner) check(c Config, root, path string, r UpdateResult, p Updat
 		}
 	}
 	actual, err := u.installed(c, root, name)
-	if err != nil || !knownComponentVersion(name, actual) || ((name == "codex" || name == "envpilot") && newerVersion(r.Latest, actual)) {
+	if err != nil || !knownComponentVersion(name, actual) {
+		r.Status, r.ErrorCode = "failed", "E_UPDATE_VERIFY"
+		return r, nil
+	}
+	r.Installed = actual
+	if newerComponentVersion(name, v, actual) || ((name == "codex" || name == "envpilot") && newerVersion(r.Latest, actual)) {
 		r.Status, r.ErrorCode = "failed", "E_UPDATE_VERIFY"
 		return r, nil
 	}
 	r.Status = "updated"
 	r.PendingSwitch = false
-	if actual == v {
-		r.Status = "compatible"
+	if !newerComponentVersion(name, actual, v) {
+		// A successful transaction may leave the requested package alone.
+		// It does not prove that a newer version is incompatible.
+		r.Status = "unchanged"
 	}
-	r.Installed = actual
 	return r, nil
 }

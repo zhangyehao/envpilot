@@ -373,10 +373,13 @@ func printMaintenance(c Config, path, format string, state UpdateState) error {
 			label = "never"
 		}
 		if IsChinese(c.Language) {
-			labels := map[string]string{"never": "尚未执行", "current": "已是当前稳定版或更高版本", "available": "有新版本", "updated": "已更新", "failed": "失败", "not_installed": "未安装", "unmanaged_version": "非稳定版", "compatible": "保留兼容版本", "external": "外部安装", "checked": "已检查", "refreshed": "已刷新", "unchanged": "内容未变", "deferred": "切换已延后", "other_host": "在维护节点执行"}
+			labels := map[string]string{"never": "尚未执行", "current": "已是当前稳定版或更高版本", "available": "有新版本", "updated": "已更新", "failed": "失败", "not_installed": "未安装", "unmanaged_version": "非稳定版", "external": "外部安装", "checked": "已检查", "refreshed": "已刷新", "unchanged": "内容未变", "deferred": "切换已延后", "other_host": "在维护节点执行"}
 			if value, ok := labels[label]; ok {
 				label = value
 			}
+		}
+		if v.Status == "unchanged" && name != "subscription" {
+			label = tr("version unchanged", "版本未变")
 		}
 		versions := v.Installed
 		if v.Latest != "" {

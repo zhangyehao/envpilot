@@ -77,7 +77,9 @@ Maintenance gets additional executable directories from the current `shell.paths
 
 Only already-installed components listed in `updates.components` are maintained. Managed Git/Python, Mihomo, GitHub CLI and tmux, plus existing Conda/Mamba and Codex, retain their installation methods. External/system installations are marked `external` and remain with their original package manager.
 
-Git/tmux resolve upstream stable releases; managed Python selects a platform-matching stable asset. Conda/Mamba use their existing environment solver. If compatibility requires keeping the current version, the result is `compatible`, not a false upgrade. Development/prerelease builds are not automatically downgraded. Install new tools explicitly.
+Git/tmux resolve upstream stable releases; managed Python selects a platform-matching stable asset. Development/prerelease builds are not automatically downgraded. Install new tools explicitly.
+
+On Unix, working Conda and Mamba installations use `conda update -n base conda` and `conda update -n base mamba` respectively. The existing environment solver selects the versions. Mamba uses the same mirror as installation. A failed update is a failure even if the old Mamba executable still runs. A successful transaction that leaves the version unchanged is reported as `unchanged` (including legacy `compatible` results) and does not advance the last installation time. This does not prove the installed version is the newest compatible one. To diagnose a gap, run `conda install -n base --dry-run 'conda=X.Y.Z' 'mamba=A.B.C'` with the target versions, same channels and solver, then review any conflicts, removals or downgrades.
 
 Install/update commands share a kernel lock. Concurrent writers receive `E_UPDATE_BUSY`; crashes release the lock. Git self-update rejects edits/divergence. Package upgrades verify SHA-256. On shared homes, set updates.maintenance_host and register scheduling on that host for shared installation updates. Other nodes can register their own schedules for local Codex verification. Launchers and check state are scoped to each node.
 
