@@ -19,6 +19,13 @@ func scheduledPath(base string, configured []string) string {
 			paths = append(paths, dir)
 		}
 	}
+	if runtime.GOOS != "windows" {
+		for _, dir := range []string{"/usr/local/sbin", "/usr/sbin", "/sbin"} {
+			if !containsComponent(paths, dir) {
+				paths = append(paths, dir)
+			}
+		}
+	}
 	return strings.Join(paths, string(os.PathListSeparator))
 }
 

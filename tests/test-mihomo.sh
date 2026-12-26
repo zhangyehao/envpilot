@@ -257,11 +257,37 @@ PY
 assert_selection "$ENVPILOT_TEST_MIHOMO_NODE"
 assert_state "$ENVPILOT_TEST_MIHOMO_NODE"
 
+printf '[TEST] a damaged engine never stops the proxy; failed startup rolls back the binary and saved selection\n'
+cp "$HOME/software/mihomo/mihomo" "$fixture/previous"
+printf 'truncated' > "$fixture/bad.gz"
+if ep update mihomo --mode offline --asset-path "$fixture/bad.gz" --yes > "$fixture/bad.log" 2>&1; then exit 1; fi
+[ "$(cat "$runtime/mihomo.pid")" = "$first_pid" ]
+cat <<'EOF' | gzip > "$fixture/fail-at-start.gz"
+#!/bin/sh
+case "$1" in
+    -v) echo "Mihomo Meta v99.99.99 linux amd64"; exit 0 ;;
+    -t) exit 0 ;;
+    *) exit 1 ;;
+esac
+EOF
+if ep update mihomo --mode offline --asset-path "$fixture/fail-at-start.gz" --yes > "$fixture/rollback.log" 2>&1; then exit 1; fi
+grep -q 'E_MIHOMO_UPDATE' "$fixture/rollback.log" || { cat "$fixture/rollback.log"; exit 1; }
+cmp "$fixture/previous" "$HOME/software/mihomo/mihomo"
+assert_selection "$ENVPILOT_TEST_MIHOMO_NODE"
+cp "${assets[${#assets[@]}-1]}" "$fixture/candidate.gz"
+before_pid="$(cat "$runtime/mihomo.pid")"
+ep update mihomo --mode offline --asset-path "$fixture/candidate.gz" --yes > "$fixture/upgrade.log" 2>&1 || { cat "$fixture/upgrade.log"; exit 1; }
+[ "$(cat "$runtime/mihomo.pid")" != "$before_pid" ]
+cmp "$HOME/.config/mihomo/config.yaml" "$fixture/original.yaml"
+cmp "$HOME/.config/mihomo/subscription.url" "$fixture/original-subscription"
+assert_selection "$ENVPILOT_TEST_MIHOMO_NODE"
+
 printf '[TEST] restart and stop/start preserve selections without Mihomo cache.db\n'
 ep mihomo restart > "$fixture/restart.log" 2>&1
 [ "$(cat "$runtime/mihomo.pid")" != "$first_pid" ]
 assert_selection "$ENVPILOT_TEST_MIHOMO_NODE"
 ep mihomo stop > "$fixture/stop.log" 2>&1
+ep update mihomo --mode offline --asset-path "$fixture/candidate.gz" --yes > "$fixture/stopped-upgrade.log" 2>&1
 [ ! -e "$runtime/mihomo.pid" ]
 ep mihomo nodes --json > "$fixture/stopped.json"
 python3 - "$fixture/stopped.json" <<'PY'

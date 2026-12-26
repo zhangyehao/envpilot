@@ -786,7 +786,8 @@ ep_mihomo_runtime_running()
     runtime_bin="$(ep_mihomo_runtime_bin)"
     user_name="${USER:-$(id -un 2>/dev/null || true)}"
     [ -n "$user_name" ] || return 1
-    pgrep -u "$user_name" -f "$runtime_bin" >/dev/null 2>&1
+    local dir="${runtime_bin%/*}"
+    pgrep -u "$(id -u)" -f "^(([^ ]*/)?(ba)?sh )?${runtime_bin//./[.]} -d ${dir//./[.]}$" >/dev/null 2>&1
 }
 
 ep_cleanup_mihomo_runtime()
@@ -1015,8 +1016,36 @@ EOF
     ep_yaml_set_scalar "$config" "bind-address" "127.0.0.1"
     ep_yaml_set_scalar "$config" "external-controller" "127.0.0.1:$api_port"
 }
-ep_install_mihomo()
+# The EXIT trap runs before the subshell's locals go out of scope.
+ep_mihomo_finish_transaction()
 {
+    local rc="$1" keep=0
+    trap - EXIT HUP INT TERM
+    set +e
+    if [ "$rollback" = 1 ]; then
+        rc=1
+        if [ "$replaced" = 1 ]; then
+            if [ "$stopped" = 1 ]; then ENVPILOT_MIHOMO_SKIP_SELECTION_SAVE=1 ep_stop_mihomo; fi
+            mv -f "$stage/previous" "$bin" || keep=1
+        fi
+        if [ "$stopped" = 1 ] && ! ep_mihomo_runtime_running; then
+            MIHOMO_PROXY_PORT="$proxy_port" MIHOMO_API_PORT="$api_port" "$(ep_mihomo_script start_mihomo.sh)" --restore-config "$work/runtime.yaml" || keep=1
+        fi
+        if [ "$keep" = 1 ]; then
+            ep_warn "E_MIHOMO_ROLLBACK: $stage $work"
+            exit 1
+        fi
+        ep_warn 'E_MIHOMO_UPDATE: restored the previous Mihomo installation.'
+        ep_mihomo_write_takeover_report rolled_back
+    fi
+    rm -rf -- "$work" "$stage"
+    exit "$rc"
+}
+
+# This function runs in a subshell so a failure (including ep_die) cannot leak
+# a staged executable, clear the caller's proxy, or leave a stopped proxy down.
+ep_install_mihomo()
+(
     ep_require_unix_runtime
     local bin install_dir config_dir asset_regex offline_pattern archive source version
     local proxy_port api_port subscription source_version binary_before_version binary_action disabled_config
@@ -1028,7 +1057,13 @@ ep_install_mihomo()
     [ -f "$config_dir/config.yaml" ] && config_before_present=true
     asset_regex="$(ep_mihomo_asset_regex)"
     offline_pattern="$(ep_mihomo_offline_pattern)"
-    archive="$(mktemp "${TMPDIR:-/tmp}/envpilot-mihomo.XXXXXX")"
+    local work stage expected="" release rollback=0 stopped=0 replaced=0
+    mkdir -p "$install_dir"
+    work="$(mktemp -d /tmp/envpilot-mihomo-stage.XXXXXXXX)" || return 1
+    stage="$(mktemp -d "$install_dir/.upgrade.XXXXXXXX")" || { rmdir "$work"; return 1; }
+    archive="$work/archive"
+    trap 'ep_mihomo_finish_transaction "$?"' EXIT
+    trap 'exit 1' HUP INT TERM
     source=""
     subscription=""
     binary_action="not_selected"
@@ -1057,7 +1092,7 @@ EOF
     ep_log "Selected stable asset rule for $EP_OS/$EP_ARCH: $asset_regex"
     ep_log "Offline asset pattern: $offline_pattern"
     ep_log "Port policy: preserve explicit or persisted values; otherwise scan upward from proxy=42290 and API=60290, preferring nc when available."
-    ep_log "Before takeover, register at https://proxy.yanhuoapi.com/ and prepare a Clash/Mihomo subscription URL."
+    if [ "$EP_UPGRADE" != 1 ]; then ep_log "Prepare a Clash/Mihomo subscription or import a local configuration later."; fi
     EP_MIHOMO_TAKEOVER_EXISTING_PROCESSES="$(ep_mihomo_existing_processes)"
     EP_MIHOMO_TAKEOVER_EXISTING_PROCESS_VERSIONS="$(ep_mihomo_existing_process_versions "$EP_MIHOMO_TAKEOVER_EXISTING_PROCESSES")"
     if ep_mihomo_processes_are_managed "$EP_MIHOMO_TAKEOVER_EXISTING_PROCESSES"; then
@@ -1101,16 +1136,18 @@ EOF
         if [ -n "$source" ]; then
             ep_log "Using bundled downloads/ Mihomo asset for $EP_OS/$EP_ARCH before network: $source"
         else
-            ep_log "No bundled Mihomo binary was found; the stable GitHub asset will be resolved after the old proxy is stopped."
+            ep_log "The stable Mihomo asset will be downloaded and verified before stopping the current proxy."
         fi
     fi
     if [ -n "$source" ]; then
         ep_log "Candidate source: $source"
     fi
     ep_log "Target ports after takeover: proxy=127.0.0.1:$proxy_port API=127.0.0.1:$api_port"
-    ep_log "The existing user-owned Mihomo process will be stopped, the target ports will be checked, and the takeover will be recorded."
-
-    if ! ep_confirm "Take over Mihomo and install/update the envpilot-managed binary?" "yes"; then
+    local prompt="Take over Mihomo and install/update the envpilot-managed binary?"
+    if [ "$EP_UPGRADE" = 1 ] && [ -x "$bin" ]; then
+        prompt="Update the managed Mihomo binary and preserve its subscription and running state?"
+    fi
+    if ! ep_confirm "$prompt" "yes"; then
         EP_MIHOMO_TAKEOVER_RESULT=user_declined
         ep_mihomo_write_takeover_report user_declined
         ep_report_event mihomo skipped "user declined Mihomo takeover" "" "$source" "$bin"
@@ -1118,6 +1155,83 @@ EOF
         return 0
     fi
 
+    if [ -z "$source" ]; then
+        release="$(ep_core mihomo-release -- "$EP_OS" "$EP_ARCH")" || return 1
+        read -r source expected <<< "$release"
+        [ -n "$expected" ] || ep_die 'E_MIHOMO_ASSET: SHA-256'
+    elif [ -z "${EP_ASSET_PATH:-}" ]; then
+        expected="$(ep_core mihomo-cached-digest -- "$source")" || return 1
+    fi
+    source_version="$(ep_mihomo_asset_version "$source")"
+    EP_MIHOMO_TAKEOVER_SELECTED_SOURCE="$source"
+    EP_MIHOMO_TAKEOVER_SELECTED_VERSION="$source_version"
+    binary_action=installed-or-updated
+    if [ -n "$source_version" ] && [ "$binary_before_version" = "$source_version" ]; then
+        binary_action=kept-current
+    else
+        if [ -f "$source" ]; then
+            cp "$source" "$archive" || return 1
+        else
+            ep_fetch_url "$source" "$archive" "$expected" || return 1
+        fi
+        if [ -n "$expected" ] && [ "$(ep_core_sha256 "$archive")" != "$expected" ]; then
+            ep_die 'E_MIHOMO_ASSET: SHA-256'
+        fi
+        case "$source" in
+            *.zip) unzip -p "$archive" '*mihomo*.exe' > "$work/mihomo" || ep_die 'E_MIHOMO_ASSET: zip' ;;
+            *) gzip -dc "$archive" > "$work/mihomo" || ep_die 'E_MIHOMO_ASSET: gzip' ;;
+        esac
+        chmod 700 "$work/mihomo" || return 1
+        version="$(ep_mihomo_binary_version "$work/mihomo")" || return 1
+        [ -n "$version" ] && [ "${source_version:-$version}" = "$version" ] || ep_die 'E_MIHOMO_ASSET: version'
+        source_version="$version"
+        EP_MIHOMO_TAKEOVER_SELECTED_VERSION="$source_version"
+        if [ "$config_before_present" = true ]; then
+            ep_core mihomo-validate --source "$work/mihomo" --target "$config_dir/config.yaml" || return 1
+        fi
+        cp "$work/mihomo" "$stage/new" && chmod 755 "$stage/new" || return 1
+        if [ -f "$bin" ]; then cp -p "$bin" "$stage/previous" || return 1; fi
+    fi
+    EP_MIHOMO_TAKEOVER_BINARY_ACTION="$binary_action"
+    # Recheck after the network transfer; never act on a stale process list.
+    if [ "$(ep_mihomo_existing_processes)" != "$EP_MIHOMO_TAKEOVER_EXISTING_PROCESSES" ]; then
+        ep_die 'E_MIHOMO_PROCESS_CHANGED: retry later'
+    fi
+    if [ "$EP_UPGRADE" = 1 ] && [ -x "$bin" ]; then
+        MIHOMO_RUNTIME_DIR="$(ep_mihomo_runtime_dir)"
+        export MIHOMO_RUNTIME_DIR
+        ep_mihomo_refresh_scripts || return 1
+        if [ "$binary_action" != kept-current ]; then
+            rollback=1
+            if ep_mihomo_runtime_running; then
+                [ "$config_before_present" = true ] || ep_die 'E_MIHOMO_CONFIG'
+                ep_core mihomo --format text -- health >/dev/null || return 1
+                cp "$(ep_mihomo_runtime_dir)/config.yaml" "$work/runtime.yaml" || return 1
+                stopped=1
+                ep_stop_mihomo || return 1
+                if ep_mihomo_runtime_running; then ep_die 'E_MIHOMO_STOP'; fi
+                EP_MIHOMO_TAKEOVER_EXISTING_STOPPED=true
+                EP_MIHOMO_TAKEOVER_STOP_SIGNALS=TERM
+            elif [ -n "$EP_MIHOMO_TAKEOVER_EXISTING_PROCESSES" ]; then
+                ep_die 'E_MIHOMO_UNMANAGED: refusing to stop an external process'
+            fi
+            mv -f "$stage/new" "$bin" || return 1
+            replaced=1
+            if [ "$stopped" = 1 ]; then
+                ep_start_mihomo || return 1
+                ep_core mihomo --format text -- health >/dev/null || return 1
+                cmp -s "$bin" "$(ep_mihomo_runtime_bin)" || return 1
+                EP_MIHOMO_TAKEOVER_MANAGED_RUNTIME_RESTARTED=true
+            fi
+            rollback=0
+        fi
+        EP_MIHOMO_TAKEOVER_EXISTING_CONFIG_PRESERVED="$config_before_present"
+        ep_mihomo_write_takeover_report completed
+        ep_state_mark_done mihomo
+        ep_report_event mihomo updated "verified managed Mihomo; preserved subscription and running state" "$source_version" "$source" "$bin"
+        ep_log "Mihomo: ${binary_before_version:-?} -> $source_version ($binary_action)"
+        return 0
+    fi
     ep_mihomo_stop_existing_processes
     ep_mihomo_clear_proxy_environment
     EP_MIHOMO_TAKEOVER_AFTER_PROXY_LISTENING="$(ep_mihomo_port_state "$proxy_port")"
@@ -1135,24 +1249,6 @@ EOF
         ep_die "Target API port 127.0.0.1:$api_port remains occupied after stopping Mihomo. Choose another MIHOMO_API_PORT."
     fi
 
-    if [ -z "$source" ]; then
-        source="$(ep_github_asset_url MetaCubeX mihomo "$asset_regex")"
-    fi
-    source_version="$(ep_mihomo_asset_version "$source" 2>/dev/null || true)"
-    EP_MIHOMO_TAKEOVER_SELECTED_SOURCE="$source"
-    EP_MIHOMO_TAKEOVER_SELECTED_VERSION="$source_version"
-    if [ -n "$binary_before_version" ] && [ -n "$source_version" ] && [ "$binary_before_version" = "$source_version" ]; then
-        binary_action=kept-current
-        ep_log "Existing target Mihomo binary is already current: $binary_before_version; binary replacement will be skipped."
-    else
-        binary_action=installed-or-updated
-        if [ -n "$binary_before_version" ]; then
-            ep_log "Existing target Mihomo binary is $binary_before_version; selected stable source is ${source_version:-unknown}, so it will be updated."
-        else
-            ep_log "No current target binary is available; selected stable source version is ${source_version:-unknown}."
-        fi
-    fi
-    EP_MIHOMO_TAKEOVER_BINARY_ACTION="$binary_action"
     EP_MIHOMO_TAKEOVER_RESULT=ports_ready
     ep_mihomo_write_takeover_report ports_ready
 
@@ -1171,22 +1267,7 @@ EOF
     ep_mihomo_set_shell_local_ports "$proxy_port" "$api_port"
 
     if [ "$binary_action" != kept-current ]; then
-        if [ -f "$source" ]; then
-            ep_download_note "Using local Mihomo source: $source"
-            cp "$source" "$archive"
-        else
-            ep_fetch_url "$source" "$archive"
-        fi
-        case "$source" in
-            *.zip)
-                ep_command_exists unzip || ep_die "unzip is required for Windows Mihomo archives"
-                unzip -p "$archive" '*mihomo*.exe' > "$bin" || ep_die "Could not extract Mihomo from $source"
-                ;;
-            *)
-                gzip -dc "$archive" > "$bin" || ep_die "Could not extract gzip Mihomo asset: $source"
-                ;;
-        esac
-        chmod 755 "$bin"
+        mv -f "$stage/new" "$bin" || return 1
         ep_log "Installed Mihomo binary: $bin"
     fi
 
@@ -1266,4 +1347,4 @@ EOF
     else
         ep_log "Mihomo takeover complete. It is not auto-started; after a valid subscription config exists, run: mihomo start"
     fi
-}
+)

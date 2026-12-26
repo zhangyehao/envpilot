@@ -169,19 +169,6 @@ function Find-OfflineAsset {
     return $asset
 }
 
-function Resolve-GitHubAsset {
-    param([string]$Owner, [string]$Repo, [string]$AssetRegex)
-    $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/$Owner/$Repo/releases"
-    $asset = $releases |
-        Where-Object { -not $_.draft -and -not $_.prerelease -and $_.tag_name -notmatch "alpha|beta|rc|pre" } |
-        ForEach-Object { $_.assets } |
-        Where-Object { $_.name -match $AssetRegex -and $_.name -notmatch "alpha|beta|rc|pre" } |
-        Select-Object -First 1
-    if (-not $asset) { Stop-Envpilot "Could not resolve stable GitHub asset: $Owner/$Repo $AssetRegex" }
-    return $asset.browser_download_url
-}
-
-
 function Get-MihomoDataUrl {
     param([string]$Name)
     switch ($Name) {
@@ -197,7 +184,9 @@ function Install-MihomoDataAsset {
     $target = Join-Path $ConfigDir $Name
     $source = $null
     if ($Mode -eq "offline") {
-        $source = Find-OfflineAsset $Name
+        # -AssetPath names the engine archive, never a geodata file.
+        $source = Find-CachedAsset $Name
+        if (-not $source) { Stop-Envpilot "Offline asset not found in downloads/: $Name" }
     } else {
         $source = Find-CachedAsset $Name
         if ($source) {
@@ -457,7 +446,8 @@ function Stop-MihomoProcesses {
                     try { Invoke-EnvpilotCore mihomo --format text -- selection-save }
                     catch { Write-Warn "Could not capture Mihomo selections; the previous saved choices remain." }
                 }
-                Stop-Process -Id $_.Id -Force
+                Stop-Process -InputObject $_ -Force
+                if (-not $_.WaitForExit(10000)) { return }
                 $stopped += 1
                 Write-Info "Stopped Mihomo process: $($_.Id)"
             }
@@ -478,7 +468,7 @@ function Test-MihomoApi {
 }
 
 function Start-MihomoProcess {
-    param([int]$ProxyPort = (Get-MihomoProxyPort), [int]$ApiPort = (Get-MihomoApiPort))
+    param([int]$ProxyPort = (Get-MihomoProxyPort), [int]$ApiPort = (Get-MihomoApiPort), [switch]$PreserveConfig)
     Assert-MihomoPorts -ProxyPort $ProxyPort -ApiPort $ApiPort
     $bin = Get-MihomoBin
     $configDir = Join-Path $HOME ".config/mihomo"
@@ -491,16 +481,26 @@ function Start-MihomoProcess {
     if (Test-MihomoPort -Port $ApiPort) { Stop-Envpilot "API port 127.0.0.1:$ApiPort is already in use." }
     if (-not (Test-Path -LiteralPath $bin)) { Stop-Envpilot "Mihomo executable not found: $bin" }
     if (-not (Test-Path -LiteralPath $config)) { Stop-Envpilot "Mihomo config not found: $config" }
-    Set-MihomoConfigPorts -ProxyPort $ProxyPort -ApiPort $ApiPort
-    Start-Process -WindowStyle Hidden -FilePath $bin -ArgumentList @("-d", ('"{0}"' -f $configDir)) | Out-Null
-    for ($i = 0; $i -lt 30; $i++) {
-        if ((Test-MihomoPort -Port $ProxyPort) -and (Test-MihomoApi -Port $ApiPort)) {
-            try { Invoke-EnvpilotCore mihomo --format text -- selection-restore }
-            catch { Write-Warn "Could not restore saved Mihomo selections; run envpilot mihomo select." }
-            Write-Info "Mihomo is ready: proxy=127.0.0.1:$ProxyPort API=127.0.0.1:$ApiPort"
-            return
+    if (-not $PreserveConfig) { Set-MihomoConfigPorts -ProxyPort $ProxyPort -ApiPort $ApiPort }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    for ($attempt = 1; $attempt -le 2; $attempt++) {
+        $started = Start-Process -WindowStyle Hidden -FilePath $bin -ArgumentList @("-d", ('"{0}"' -f $configDir)) -PassThru
+        while (-not $started.HasExited -and $clock.Elapsed.TotalSeconds -lt 15 * $attempt) {
+            if ((Test-MihomoPort -Port $ProxyPort) -and (Test-MihomoApi -Port $ApiPort)) {
+                try { Invoke-EnvpilotCore mihomo --format text -- selection-restore }
+                catch { Write-Warn "Could not restore saved Mihomo selections; run envpilot mihomo select." }
+                Write-Info "Mihomo is ready: proxy=127.0.0.1:$ProxyPort API=127.0.0.1:$ApiPort"
+                return
+            }
+            Start-Sleep -Milliseconds 500
         }
-        Start-Sleep -Seconds 1
+        # A failed bind can leave a process serving only one of its ports.
+        # Reap only our own child so a retry or rollback can bind both ports.
+        if (-not $started.HasExited) {
+            $started.Kill()
+            if (-not $started.WaitForExit(5000)) { Stop-Envpilot 'E_MIHOMO_STOP: Mihomo did not stop.' }
+        }
+        if ($attempt -eq 1) { Start-Sleep -Seconds 1 }
     }
     Stop-Envpilot "Mihomo did not become healthy within 30 seconds."
 }
@@ -761,7 +761,49 @@ function Install-Condarc([string]$Path, [string]$Template) {
     } finally { Remove-Item -LiteralPath $temporary -ErrorAction SilentlyContinue }
 }
 
-function Install-Conda {
+function Update-BasePackage([string]$Package, [string]$CondaPath, [string]$ToolPath, [string]$Condarc, [string]$Template) {
+    if ($Mode -eq 'offline') {
+        Add-ReportEvent $Package 'skipped' 'offline update requires a prepared package cache' '' '' $ToolPath
+        return
+    }
+    $previewConfig = $Condarc
+    if ($Package -eq 'conda' -and ((-not (Test-Path -LiteralPath $Condarc)) -or $env:ENVPILOT_CONDA_CONDARC_POLICY -eq 'template')) {
+        $previewConfig = $Template
+        Invoke-EnvpilotCore conda-preview -- condarc $Template
+    }
+    $historyId = Invoke-EnvpilotCore history-begin $Package
+    $historyExit = 1
+    try {
+        $transaction = @('conda-transaction', '--', $Package, $CondaPath, $ToolPath, $previewConfig)
+        $plan = Invoke-EnvpilotCore @transaction
+        $beforeVersion = $plan.Split(':')[0]
+        if (-not (Confirm-Step 'Apply the previewed base package changes?' $true)) {
+            Add-ReportEvent $Package 'skipped' 'user declined update' $beforeVersion '' $ToolPath
+            $historyExit = 0
+            return
+        }
+        $transaction += $plan
+        $afterVersion = Invoke-EnvpilotCore @transaction
+        if ($Package -eq 'conda') { Install-Condarc $Condarc $Template }
+        Add-ReportEvent $Package 'updated' 'verified base package upgrade' $afterVersion $Condarc $ToolPath
+        Mark-StateDone $Package
+        Write-Info "${Package}: $beforeVersion -> $afterVersion"
+        $historyExit = 0
+    } catch {
+        if ($LASTEXITCODE -lt 77 -or $LASTEXITCODE -gt 84) { throw }
+        $historyExit = $LASTEXITCODE
+        $blocked = $historyExit -in @(77, 82, 83)
+        $status = if ($blocked) { 'blocked' } else { 'failed' }
+        Add-ReportEvent $Package $status "base transaction (code $historyExit)" '' $Condarc $ToolPath
+        if ($blocked -and $env:ENVPILOT_UPDATE_ORIGIN -ne 'automatic') { return }
+        Save-Report 'update' $Component
+        exit $historyExit
+    } finally {
+        Invoke-EnvpilotCore history-finish $historyId ([string]$historyExit)
+    }
+}
+
+function Install-Conda([string]$Package = 'conda') {
     $condarc = Join-Path $HOME ".condarc"
     $template = Join-Path $Script:Root "templates/condarc"
     $condaPath = $null
@@ -770,49 +812,43 @@ function Install-Conda {
         if (-not (Test-Path -LiteralPath $condaPath -PathType Leaf)) { Stop-Envpilot "conda.prefix must contain Scripts/conda.exe." }
     } else {
         $dist = if ($env:EP_CONDA_DISTRIBUTION -eq 'anaconda') { 'anaconda3' } else { 'miniconda3' }
-        foreach ($base in $Prefix,$HOME,(Join-Path $HOME 'software')) {
-            $candidate = Join-Path $base "$dist/Scripts/conda.exe"
-            if (Test-Path -LiteralPath $candidate -PathType Leaf) { $condaPath = $candidate; break }
+        $distributions = @($dist)
+        if ($Script:Upgrade) { $distributions += @('miniconda3','anaconda3') | Where-Object { $_ -ne $dist } }
+        foreach ($distribution in $distributions) {
+            foreach ($base in $Prefix,$HOME,(Join-Path $HOME 'software')) {
+                $candidate = Join-Path $base "$distribution/Scripts/conda.exe"
+                if (Test-Path -LiteralPath $candidate -PathType Leaf) { $condaPath = $candidate; break }
+            }
+            if ($condaPath) { break }
         }
         if (-not $condaPath) {
-            $exe = Get-Command conda -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            $exe = Get-Command conda.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($exe) { $condaPath = $exe.Source }
         }
     }
+    if ($Package -eq 'mamba') {
+        if ($Script:Upgrade -and $condaPath) {
+            $base = Split-Path -Parent (Split-Path -Parent $condaPath)
+            foreach ($relative in 'Scripts/mamba.exe','Library/bin/mamba.exe','bin/mamba.exe') {
+                $mambaPath = Join-Path $base $relative
+                if (Test-Path -LiteralPath $mambaPath -PathType Leaf) {
+                    Update-BasePackage 'mamba' $condaPath $mambaPath $condarc $template
+                    return
+                }
+            }
+        }
+        Write-Warn 'Install mamba from an initialized Conda shell using the configured channels: conda install -n base -y mamba'
+        Add-ReportEvent 'mamba' 'skipped' 'requires conda shell initialization'
+        return
+    }
     if ($condaPath) {
-        $beforeVersion = (Invoke-CleanConda $condaPath $condarc @('--version') | Out-String).Trim()
         if (-not $Script:Upgrade) {
+            $beforeVersion = (Invoke-CleanConda $condaPath $condarc @('--version') | Out-String).Trim()
             Add-ReportEvent "conda" "skipped" "already installed; use update conda to refresh" $beforeVersion "" $condaPath
             Mark-StateDone "conda"
             return
         }
-        Write-Info "Current Conda: $beforeVersion at $condaPath"
-        Write-Info "Update strategy: let Conda resolve the newest compatible base package for this Windows installation."
-        if ($Mode -eq "offline") {
-            Write-Warn "Offline mode cannot resolve a newer Conda package; keeping $beforeVersion."
-            Add-ReportEvent "conda" "skipped" "offline update requires a prepared package cache" $beforeVersion "" $condaPath
-            Mark-StateDone "conda"
-            return
-        }
-        $previewConfig = $condarc
-        if (-not (Test-Path -LiteralPath $condarc) -or $env:ENVPILOT_CONDA_CONDARC_POLICY -eq 'template') {
-            $previewConfig = $template
-            Invoke-EnvpilotCore conda-preview -- condarc $template
-        } else { Write-Info "Conda update uses your existing .condarc." }
-        $plan = Invoke-CleanConda $condaPath $previewConfig @('update','-n','base','-y','conda','--dry-run','--json') 2>$null
-        $core = Get-EnvpilotCore
-        $plan | & $core conda-preview -- packages
-        if ($LASTEXITCODE -ne 0) { Stop-Envpilot "Could not read the Conda dry-run result." }
-        if (-not (Confirm-Step "Update the Conda base command to the newest compatible package?" $true)) {
-            Add-ReportEvent "conda" "skipped" "user declined update" $beforeVersion "" $condaPath
-            return
-        }
-        Install-Condarc $condarc $template
-        Invoke-CleanConda $condaPath $condarc @('update','-n','base','-y','conda')
-        $afterVersion = (Invoke-CleanConda $condaPath $condarc @('--version') | Out-String).Trim()
-        Add-ReportEvent "conda" "updated" "resolved newest compatible base conda package" $afterVersion $condarc $condaPath
-        Mark-StateDone "conda"
-        Write-Info "Conda update complete: $beforeVersion -> $afterVersion"
+        Update-BasePackage 'conda' $condaPath $condaPath $condarc $template
         return
     }
     if ($Script:Platform.Arch -ne "amd64") { Stop-Envpilot "Windows Conda installer rule currently supports amd64 only." }
@@ -837,8 +873,23 @@ function Install-Conda {
     Mark-StateDone "conda"
 }
 
+function Replace-MihomoExecutable([string]$Candidate, [string]$Destination, [string]$Backup) {
+    # Windows can hold a just-exited image open briefly. Retry only sharing
+    # violations, and only before the atomic replacement has taken effect.
+    for ($attempt = 0; ; $attempt++) {
+        try {
+            [IO.File]::Replace($Candidate, $Destination, $Backup)
+            return
+        } catch {
+            $win32 = $_.Exception.GetBaseException().HResult -band 0xffff
+            if ($win32 -notin 32,33 -or $attempt -ge 20 -or [IO.File]::Exists($Backup) -or -not [IO.File]::Exists($Candidate)) { throw }
+            Start-Sleep -Milliseconds 150
+        }
+    }
+}
+
 function Install-Mihomo {
-    $regex = if ($Script:Platform.Arch -eq "amd64") { "mihomo-windows-amd64-compatible-.*\.zip$" } else { "mihomo-windows-arm64-.*\.zip$" }
+    $ErrorActionPreference = 'Stop'
     $offlinePattern = if ($Script:Platform.Arch -eq "amd64") { "mihomo-windows-amd64-compatible-*.zip" } else { "mihomo-windows-arm64-*.zip" }
     $installDir = Join-Path $HOME "software/mihomo"
     $bin = Join-Path $installDir "mihomo.exe"
@@ -854,17 +905,21 @@ function Install-Mihomo {
     $apiPort = Get-MihomoApiPort
     Assert-MihomoPorts -ProxyPort $proxyPort -ApiPort $apiPort
 
-    Write-Info "Selected Mihomo asset rule for Windows/$($Script:Platform.Arch): $regex"
-    Write-Info "Offline asset pattern: $offlinePattern"
+    $source = $null
+    $digest = $null
     if ($Mode -eq "offline") {
         $source = Find-OfflineAsset $offlinePattern
-    } else {
+    } elseif (-not $Script:Upgrade) {
         $source = Find-CachedAsset $offlinePattern
-        if ($source) {
-            Write-Info "Using bundled downloads/ Mihomo asset for Windows/$($Script:Platform.Arch) before network: $source"
-        } else {
-            $source = Resolve-GitHubAsset "MetaCubeX" "mihomo" $regex
+    }
+    if ($source) {
+        if ($Mode -ne 'offline' -or -not $AssetPath) {
+            $digest = Invoke-EnvpilotCore mihomo-cached-digest -- $source
         }
+    } else {
+        $release = Invoke-EnvpilotCore mihomo-release -- windows $Script:Platform.Arch
+        if ($release -notmatch '^(https://\S+) ([0-9a-f]{64})$') { Stop-Envpilot 'E_MIHOMO_RELEASE: Invalid Mihomo release metadata.' }
+        $source, $digest = $Matches[1], $Matches[2]
     }
 
     Write-Info "Plan: install/update Mihomo"
@@ -890,60 +945,101 @@ function Install-Mihomo {
     }
 
     New-Item -ItemType Directory -Force -Path $installDir, $configDir | Out-Null
-    Set-EnvpilotProfileLocalPorts -ProxyPort $proxyPort -ApiPort $apiPort
-    $archive = Join-Path ([System.IO.Path]::GetTempPath()) "envpilot-mihomo.zip"
-    $extract = Join-Path ([System.IO.Path]::GetTempPath()) "envpilot-mihomo"
-    $binaryBackup = Join-Path ([System.IO.Path]::GetTempPath()) "envpilot-mihomo-backup.exe"
+    $stage = Join-Path $installDir ('.stage-' + [guid]::NewGuid().ToString('N'))
+    $archive = Join-Path $stage 'mihomo.zip'
+    $extract = Join-Path $stage 'extracted'
+    $binaryBackup = "$stage.previous.exe"
+    $hadBinary = Test-Path -LiteralPath $bin -PathType Leaf
+    $replaced = $stopped = $false
+    $historyId = Invoke-EnvpilotCore history-begin mihomo
+    $historyExit = 1
     try {
-        if (Test-Path -LiteralPath $source -PathType Leaf) {
-            Copy-Item -LiteralPath $source -Destination $archive -Force
-        } else {
+        New-Item -ItemType Directory -Path $stage | Out-Null
+        if ($source -match '^https://') {
             Invoke-EnvpilotDownload $source $archive
-        }
-        Remove-Item -Recurse -Force -LiteralPath $extract -ErrorAction SilentlyContinue
-        Expand-Archive -LiteralPath $archive -DestinationPath $extract -Force
-        $exe = Get-ChildItem -LiteralPath $extract -Recurse -File -Filter "mihomo*.exe" | Select-Object -First 1
-        if (-not $exe) { Stop-Envpilot "Could not find Mihomo executable in archive." }
-        if (Test-Path -LiteralPath $bin) { Copy-Item -LiteralPath $bin -Destination $binaryBackup -Force }
-        if ($wasRunning) {
-            Stop-MihomoProcesses -Quiet
-            Start-Sleep -Seconds 1
-        }
-        if (Test-MihomoPort -Port $proxyPort) { Stop-Envpilot "Target proxy port 127.0.0.1:$proxyPort is still occupied after stopping managed Mihomo." }
-        if (Test-MihomoPort -Port $apiPort) { Stop-Envpilot "Target API port 127.0.0.1:$apiPort is still occupied after stopping managed Mihomo." }
-        Copy-Item -LiteralPath $exe.FullName -Destination $bin -Force
-        Install-MihomoDataAssets -ConfigDir $configDir
-        $subscription = Get-EnvpilotSubscription
-        if ([string]::IsNullOrWhiteSpace($subscription) -and $Script:Upgrade -and $configBefore) {
-            Write-Info "Existing envpilot Mihomo config detected; update will preserve it without requesting the subscription again."
-        } elseif ([string]::IsNullOrWhiteSpace($subscription) -and -not $Yes -and -not $NonInteractive -and -not $Script:ConfigApply) {
-            $subscription = Read-Host "Paste Clash/Mihomo subscription URL (press Enter to skip)"
-        }
-        if (-not [string]::IsNullOrWhiteSpace($subscription)) {
-            Update-MihomoSubscription -Url $subscription
-        } elseif (Test-Path -LiteralPath $config) {
-            Write-Info "Preserved existing Mihomo config: $config"
         } else {
-            Write-Warn "No subscription URL provided. Later run: .\envpilot.ps1 mihomo update-subscription '<Clash/Mihomo URL>'"
+            Copy-Item -LiteralPath $source -Destination $archive
         }
-        if ($wasRunning -and (Test-Path -LiteralPath $config)) {
-            Start-MihomoProcess -ProxyPort $proxyPort -ApiPort $apiPort
+        if ($digest -and (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $digest) {
+            Stop-Envpilot 'E_MIHOMO_DIGEST: Mihomo archive checksum mismatch.'
         }
-        $version = (& $bin -v 2>$null | Select-Object -First 1 | Out-String).Trim()
-        Add-ReportEvent "mihomo" $reportStatus "installed or updated Mihomo; preserved managed config and running state" $version $source $bin
+        Expand-Archive -LiteralPath $archive -DestinationPath $extract
+        $files = @(Get-ChildItem -LiteralPath $extract -Recurse -File -Filter 'mihomo*.exe')
+        if ($files.Count -ne 1) { Stop-Envpilot 'E_MIHOMO_BINARY: Expected one Mihomo executable.' }
+        $exe = $files[0].FullName
+        $version = (& $exe -v 2>$null | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0 -or $version -notmatch '^Mihomo(?: Meta)? v?([0-9]+\.[0-9]+\.[0-9]+)\b') {
+            Stop-Envpilot 'E_MIHOMO_BINARY: Mihomo version check failed.'
+        }
+        $candidateVersion = [version]$Matches[1]
+        if ($digest -and ($source -notmatch '-v(\d+\.\d+\.\d+)\.zip$' -or [version]$Matches[1] -ne $candidateVersion)) {
+            Stop-Envpilot 'E_MIHOMO_BINARY: Mihomo version check failed.'
+        }
+        if ($hadBinary) {
+            $previousVersion = (& $bin -v 2>$null | Out-String).Trim()
+            if ($LASTEXITCODE -eq 0 -and $previousVersion -match '^Mihomo(?: Meta)? v?([0-9]+\.[0-9]+\.[0-9]+)\b' -and [version]$Matches[1] -gt $candidateVersion) {
+                Stop-Envpilot 'E_MIHOMO_DOWNGRADE: Refusing to replace a newer Mihomo version.'
+            }
+            if ($Script:Upgrade -and (Get-FileHash -LiteralPath $exe).Hash -eq (Get-FileHash -LiteralPath $bin).Hash) {
+                Add-ReportEvent 'mihomo' 'unchanged' 'already installed' $candidateVersion $source $bin
+                $historyExit = 0
+                return
+            }
+        }
+        if ($configBefore) { Invoke-EnvpilotCore mihomo-validate --source $exe --target $config }
+        if ($wasRunning) {
+            if ($managedProcesses.Count -ne 1 -or -not $configBefore -or -not (Test-MihomoApi)) {
+                Stop-Envpilot 'E_MIHOMO_OWNER: Could not verify the running Mihomo instance.'
+            }
+            Invoke-EnvpilotCore mihomo --format text -- selection-save
+            $process = $managedProcesses[0]
+            if ($process.HasExited) { Stop-Envpilot 'E_MIHOMO_OWNER: Could not verify the running Mihomo instance.' }
+            $process.Kill()
+            $stopped = $true
+            if (-not $process.WaitForExit(10000)) { Stop-Envpilot 'E_MIHOMO_STOP: Mihomo did not stop.' }
+        }
+        if ($hadBinary) {
+            Replace-MihomoExecutable $exe $bin $binaryBackup
+        } else {
+            [IO.File]::Move($exe, $bin)
+        }
+        $replaced = $true
+        if (-not $Script:Upgrade -or -not $hadBinary) {
+            Set-EnvpilotProfileLocalPorts -ProxyPort $proxyPort -ApiPort $apiPort
+            Install-MihomoDataAssets -ConfigDir $configDir
+        }
+        if ($configBefore) {
+            Write-Info "Preserved the existing envpilot-managed Mihomo subscription config: $config"
+        } elseif (-not $Script:Upgrade -or -not $hadBinary) {
+            $subscription = Get-EnvpilotSubscription
+            if ([string]::IsNullOrWhiteSpace($subscription) -and -not $Yes -and -not $NonInteractive -and -not $Script:ConfigApply) {
+                $subscription = Read-Host "Paste Clash/Mihomo subscription URL (press Enter to skip)"
+            }
+            if ($subscription) { Update-MihomoSubscription -Url $subscription }
+            else { Write-Warn 'No subscription URL provided. Later run: envpilot mihomo update-subscription' }
+        }
+        if ($wasRunning) { Start-MihomoProcess -ProxyPort $proxyPort -ApiPort $apiPort -PreserveConfig }
+        Add-ReportEvent 'mihomo' $reportStatus 'verified Mihomo binary and preserved running state' $candidateVersion $source $bin
         Mark-StateDone "mihomo"
+        $historyExit = 0
+        Remove-Item -LiteralPath $binaryBackup -Force -ErrorAction SilentlyContinue
     } catch {
-        if (Test-Path -LiteralPath $binaryBackup) {
-            Copy-Item -LiteralPath $binaryBackup -Destination $bin -Force
+        if ($replaced) {
+            if ($stopped) { Stop-MihomoProcesses -Quiet -SkipSelectionSave }
+            if ($hadBinary) { Replace-MihomoExecutable $binaryBackup $bin (Join-Path $stage 'failed.exe') }
+            else { Remove-Item -LiteralPath $bin -Force }
         }
-        if ($wasRunning -and (Test-Path -LiteralPath $config)) {
-            try { Start-MihomoProcess -ProxyPort $proxyPort -ApiPort $apiPort } catch { Write-Warn "Could not restore the previous Mihomo runtime after update failure." }
+        if ($stopped) {
+            try { Start-MihomoProcess -ProxyPort $proxyPort -ApiPort $apiPort -PreserveConfig }
+            catch { Write-Warn "Could not restore the previous Mihomo runtime after update failure." }
         }
         throw
     } finally {
-        Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath $extract -Recurse -Force -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath $binaryBackup -Force -ErrorAction SilentlyContinue
+        $resolvedStage = [IO.Path]::GetFullPath($stage)
+        if ((Split-Path -Parent $resolvedStage) -eq [IO.Path]::GetFullPath($installDir) -and (Split-Path -Leaf $resolvedStage) -match '^\.stage-[a-f0-9]{32}$') {
+            Remove-Item -LiteralPath $resolvedStage -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        Invoke-EnvpilotCore history-finish $historyId ([string]$historyExit)
     }
 }
 function ConvertFrom-SecureStringPlain {
@@ -1177,7 +1273,7 @@ function Install-One {
         "git" { Install-Git }
         "python" { Install-Python }
         "conda" { Install-Conda }
-        "mamba" { Write-Warn "Install mamba from an initialized Conda shell using the configured channels: conda install -n base -y mamba"; Add-ReportEvent "mamba" "skipped" "requires conda shell initialization" }
+        "mamba" { Install-Conda 'mamba' }
         "mihomo" { Install-Mihomo }
         "codex" { Install-Codex }
         "github" { Install-GitHubCli }

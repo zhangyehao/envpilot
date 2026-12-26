@@ -15,7 +15,7 @@ import (
 	"github.com/zhangyehao/envpilot/internal/config"
 )
 
-var version = "0.6.0"
+var version = "0.7.0"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -23,9 +23,6 @@ func main() {
 		// without repeatedly printing the same catalog error on an unchanged observation.
 		if errors.Is(err, config.ErrModelRefresh) {
 			os.Exit(4)
-		}
-		if err == config.ErrModelRefresh {
-			os.Exit(1)
 		}
 		fmt.Fprintln(os.Stderr, "E_ENVPILOT:", config.Translate(os.Getenv("ENVPILOT_LANG"), err.Error()))
 		os.Exit(1)
@@ -123,6 +120,20 @@ func run(args []string) error {
 	if cmd == "version" {
 		fmt.Println(version)
 		return nil
+	}
+	if cmd == "mihomo-release" && len(rest) == 2 {
+		value, err := config.MihomoRelease(rest[0], rest[1])
+		if err == nil {
+			fmt.Println(value)
+		}
+		return err
+	}
+	if cmd == "mihomo-cached-digest" && len(rest) == 1 {
+		value, err := config.MihomoCachedDigest(root, rest[0])
+		if err == nil {
+			fmt.Println(value)
+		}
+		return err
 	}
 	if cmd == "update-lock" {
 		err := config.LockedCommand(rest)
@@ -274,6 +285,10 @@ func run(args []string) error {
 	if cmd == "restore" {
 		return config.RestoreFromSnapshot(path, rest, overrides, os.Stdout)
 	}
+	if cmd == "show-notices" {
+		// The login hook uses only the local queue, even with a broken YAML file.
+		return config.MaintenanceNotices(path, lang, "text", true)
+	}
 	if cmd == "updates" && len(rest) > 0 && rest[0] == "notices" {
 		return config.MaintenanceNotices(path, lang, format, false)
 	}
@@ -348,6 +363,14 @@ func run(args []string) error {
 		return err
 	case "codex-upstream":
 		return config.PrintLastCodexStable(r.Path)
+	case "conda-transaction":
+		err := config.CondaTransaction(c, rest, os.Stdout, os.Stderr)
+		var issue config.CondaIssue
+		if errors.As(err, &issue) {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(int(issue))
+		}
+		return err
 	case "conda-preview":
 		if len(rest) == 0 || len(rest) > 2 {
 			return fmt.Errorf("conda-preview packages|condarc [PATH]")
@@ -371,7 +394,7 @@ func run(args []string) error {
 	case "subscription-import":
 		return config.ImportSubscription(runtimeSource, target)
 	case "mihomo-validate":
-		return config.ValidateMihomoConfig(c, target)
+		return config.ValidateMihomoConfig(c, target, runtimeSource)
 	case "mihomo":
 		if len(rest) == 0 {
 			return fmt.Errorf("E_INPUT_REQUIRED: mihomo action")
@@ -424,6 +447,8 @@ func run(args []string) error {
 		}
 	case "self-update":
 		return config.BundleUpdate(c, root, r.Path)
+	case "source-update":
+		return config.SourceUpdate(c, root, target)
 	case "refresh":
 		return config.RefreshScripts(c, root)
 	case "preflight":

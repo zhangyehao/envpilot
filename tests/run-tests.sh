@@ -2122,6 +2122,7 @@ grep -q '# >>> envpilot >>>' "$tmp_apply_home/.bashrc"
 rm -rf "$tmp_apply_home"
 
 echo "[TEST] mamba uses clean mirror-only Conda configuration"
+bash "$ROOT/tests/test-conda-update.sh"
 grep -q '^default_channels: \[\]$' "$ROOT/templates/condarc"
 ! grep -q -- '-c conda-forge' "$ROOT/components/mamba.sh" "$ROOT/manifests/mamba.json" "$ROOT/envpilot.ps1"
 grep -q 'unset LD_LIBRARY_PATH PYTHONHOME PYTHONPATH' "$ROOT/components/conda.sh"

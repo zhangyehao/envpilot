@@ -27,6 +27,9 @@ import (
 var ErrModelRefresh = errors.New("E_CODEX_MODEL_REFRESH")
 var catalogVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?$`)
 var modelID = regexp.MustCompile(`^[[:alnum:]][[:alnum:]_.:/@+-]{0,255}$`)
+var modelHTTPStatus = regexp.MustCompile(`^http_[1-5][0-9]{2}$`)
+
+const openAIEndpoint = "https://api.openai.com/v1"
 
 type modelEntry struct {
 	ID     string `json:"id"`
@@ -37,6 +40,7 @@ type catalogObservation struct {
 	Version     string       `json:"version,omitempty"`
 	Models      []modelEntry `json:"models,omitempty"`
 	LastSuccess string       `json:"last_success,omitempty"`
+	RetryAt     string       `json:"retry_at,omitempty"`
 }
 type modelState struct {
 	Checked         string             `json:"checked_at,omitempty"`
@@ -78,14 +82,24 @@ func sortedModels(entries []modelEntry) ([]modelEntry, bool) {
 }
 
 type modelProvider struct {
-	Base string `toml:"base_url"`
-	Key  string `toml:"env_key"`
+	Base               string         `toml:"base_url"`
+	Key                string         `toml:"env_key"`
+	RequiresOpenAIAuth bool           `toml:"requires_openai_auth"`
+	Bearer             string         `toml:"experimental_bearer_token"`
+	GatewayOAuth       map[string]any `toml:"gateway_oauth"`
+	Auth               map[string]any `toml:"auth"`
+}
+type providerProfile struct {
+	Name     string `toml:"model_provider"`
+	Override string `toml:"model_catalog_json"`
 }
 type providerSelection struct {
-	Name       string                   `toml:"model_provider"`
-	Providers  map[string]modelProvider `toml:"model_providers"`
-	OpenAIBase string                   `toml:"openai_base_url"`
-	Override   string                   `toml:"model_catalog_json"`
+	Name       string                     `toml:"model_provider"`
+	Profile    string                     `toml:"profile"`
+	Profiles   map[string]providerProfile `toml:"profiles"`
+	Providers  map[string]modelProvider   `toml:"model_providers"`
+	OpenAIBase string                     `toml:"openai_base_url"`
+	Override   string                     `toml:"model_catalog_json"`
 }
 
 func readProvider(c Config) (providerSelection, modelProvider, string) {
@@ -94,11 +108,23 @@ func readProvider(c Config) (providerSelection, modelProvider, string) {
 	if err == nil {
 		defer file.Close()
 		b, err := boundedRead(file, 2<<20)
-		if err != nil || toml.Unmarshal(b, &sel) != nil {
-			return sel, modelProvider{}, "invalid_provider_config"
+		if err != nil || toml.Unmarshal(bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")), &sel) != nil {
+			return providerSelection{}, modelProvider{}, "invalid_provider_config"
 		}
 	} else if !os.IsNotExist(err) {
 		return sel, modelProvider{}, "invalid_provider_config"
+	}
+	if sel.Profile != "" {
+		profile, ok := sel.Profiles[sel.Profile]
+		if !ok {
+			return providerSelection{}, modelProvider{}, "invalid_provider_config"
+		}
+		if profile.Name != "" {
+			sel.Name = profile.Name
+		}
+		if profile.Override != "" {
+			sel.Override = profile.Override
+		}
 	}
 	if sel.Name == "" {
 		sel.Name = "openai"
@@ -113,14 +139,95 @@ func readProvider(c Config) (providerSelection, modelProvider, string) {
 			p.Base = os.Getenv("OPENAI_BASE_URL")
 		}
 		if p.Base == "" {
-			p.Base = "https://api.openai.com/v1"
+			p.Base = openAIEndpoint
 		}
-		p.Key = "OPENAI_API_KEY"
+		p.RequiresOpenAIAuth = true
 	}
 	if p.Base == "" {
 		return sel, p, "unknown_provider_endpoint"
 	}
+	// Consent to use Codex auth is not blanket consent to forward an API
+	// key to any URL. Third-party endpoints must match EnvPilot's selection.
+	if p.RequiresOpenAIAuth && p.Key == "" && p.Bearer == "" && p.GatewayOAuth == nil && p.Auth == nil &&
+		(p.Base == openAIEndpoint || p.Base == c.Codex.BaseURL) {
+		p.Key = "OPENAI_API_KEY"
+	}
 	return sel, p, ""
+}
+
+// Read only the API-key field. Login sessions and external credential helpers
+// belong to Codex; a provider's public /models endpoint must never receive them.
+func modelAPIKey(c Config, provider modelProvider) (string, string) {
+	name := provider.Key
+	if name == "" {
+		if provider.Bearer != "" || provider.GatewayOAuth != nil || provider.Auth != nil {
+			return "", "provider_auth_unsupported"
+		}
+		if !provider.RequiresOpenAIAuth {
+			return "", ""
+		}
+		return "", "provider_auth_endpoint_mismatch"
+	}
+	if !variable.MatchString(name) {
+		return "", "invalid_provider_config"
+	}
+	// Explicit references must not fall through to a different account's
+	// ambient key. A provider-specific env_key has no dependency on other keys.
+	if name == "OPENAI_API_KEY" {
+		if c.Codex.APIKey.File != "" {
+			key, err := ResolveReference(c.Codex.APIKey)
+			if err != nil {
+				return "", "credential_unreadable"
+			}
+			if key == "" {
+				return "", "credential_unavailable"
+			}
+			return key, ""
+		}
+		if c.Codex.APIKey.Env != "" {
+			name = c.Codex.APIKey.Env
+		}
+	}
+	if key := os.Getenv(name); key != "" {
+		return key, ""
+	}
+	env, err := ReadEnvironment(c.Secrets.File)
+	if err != nil {
+		return "", "credential_unreadable"
+	}
+	if key := env[name]; key != "" {
+		return key, ""
+	}
+	if name != "OPENAI_API_KEY" {
+		return "", "credential_unavailable"
+	}
+	path := filepath.Join(Expand(c.Codex.Home), "auth.json")
+	st, err := os.Stat(path)
+	if os.IsNotExist(err) {
+		return "", "credential_unavailable"
+	}
+	if err != nil || !st.Mode().IsRegular() || st.Size() > 1<<20 || CheckSecretPermissions(path, st) != nil {
+		return "", "credential_unreadable"
+	}
+	b, err := os.ReadFile(path)
+	var auth struct {
+		Key    string          `json:"OPENAI_API_KEY"`
+		Mode   string          `json:"auth_mode"`
+		Tokens json.RawMessage `json:"tokens"`
+	}
+	if err != nil || json.Unmarshal(bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")), &auth) != nil {
+		return "", "credential_unreadable"
+	}
+	if auth.Mode == "chatgpt" || (auth.Key == "" && len(auth.Tokens) > 0 && string(auth.Tokens) != "null") {
+		if provider.Base == openAIEndpoint && provider.RequiresOpenAIAuth {
+			return "", "chatgpt_session_only"
+		}
+		return "", "credential_unavailable"
+	}
+	if auth.Key == "" || (auth.Mode != "" && auth.Mode != "apikey") {
+		return "", "credential_unavailable"
+	}
+	return auth.Key, ""
 }
 func boundedRead(r io.Reader, limit int64) ([]byte, error) {
 	b, err := io.ReadAll(io.LimitReader(r, limit+1))
@@ -140,35 +247,18 @@ func providerModels(c Config, provider modelProvider) catalogObservation {
 	if err != nil {
 		return catalogObservation{Status: "invalid_provider_config"}
 	}
-	if provider.Key != "" {
-		if !variable.MatchString(provider.Key) {
-			return catalogObservation{Status: "invalid_provider_config"}
-		}
-		env, err := c.ChildEnvironment()
-		if err != nil {
-			return catalogObservation{Status: "credential_unavailable"}
-		}
-		key := env[provider.Key]
-		if key == "" && provider.Key == "OPENAI_API_KEY" {
-			// Only the dedicated API-key field is usable for a provider. Never send
-			// ChatGPT session, refresh or access tokens to a models endpoint.
-			path := filepath.Join(Expand(c.Codex.Home), "auth.json")
-			if st, e := os.Stat(path); e == nil && st.Mode().IsRegular() && st.Size() < 1<<20 && CheckSecretPermissions(path, st) == nil {
-				b, _ := os.ReadFile(path)
-				var auth struct {
-					Key string `json:"OPENAI_API_KEY"`
-				}
-				if json.Unmarshal(b, &auth) == nil {
-					key = auth.Key
-				}
-			}
-		}
-		if key == "" {
-			return catalogObservation{Status: "credential_unavailable"}
+	key, status := modelAPIKey(c, provider)
+	if status != "" {
+		return catalogObservation{Status: status}
+	}
+	if key != "" {
+		if strings.ContainsAny(key, " \r\n\t") {
+			return catalogObservation{Status: "credential_unreadable"}
 		}
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
-	client := http.Client{Timeout: 12 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
+	client := maintenanceClient(12 * time.Second)
+	client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	req = req.WithContext(ctx)
@@ -182,7 +272,11 @@ func providerModels(c Config, provider modelProvider) catalogObservation {
 		}
 		if resp.StatusCode != http.StatusOK {
 			resp.Body.Close()
-			return catalogObservation{Status: fmt.Sprintf("http_%d", resp.StatusCode)}
+			failure := catalogObservation{Status: fmt.Sprintf("http_%d", resp.StatusCode)}
+			if retry := responseError(resp, "", time.Now()).RetryAt; !retry.IsZero() {
+				failure.RetryAt = retry.Format(time.RFC3339)
+			}
+			return failure
 		}
 		b, err := boundedRead(resp.Body, remaining)
 		resp.Body.Close()
@@ -384,11 +478,9 @@ func mergeObservation(old, next catalogObservation, now string) catalogObservati
 }
 func withoutTimes(s modelState) modelState {
 	s.Checked = ""
-	s.Provider.LastSuccess = ""
-	s.Bundled.LastSuccess = ""
-	s.Remote.LastSuccess = ""
 	// Normalize empty catalogs after a JSON round trip (omitempty drops an empty slice).
 	for _, o := range []*catalogObservation{&s.Provider, &s.Bundled, &s.Remote} {
+		o.LastSuccess, o.RetryAt = "", ""
 		if len(o.Models) == 0 {
 			o.Models = nil
 		}
@@ -412,28 +504,76 @@ func loadModelState(path string) (modelState, error) {
 	}
 	return state, err
 }
+
+func (s modelState) failureCode() string {
+	switch status := s.Provider.Status; status {
+	case "ok", "offline_mode", "chatgpt_session_only":
+	case "credential_unavailable", "credential_unreadable", "provider_auth_unsupported", "provider_auth_endpoint_mismatch":
+		return "E_CODEX_MODELS_CREDENTIAL"
+	default:
+		if modelHTTPStatus.MatchString(status) {
+			return "E_CODEX_MODELS_" + strings.ToUpper(status)
+		}
+		return "E_CODEX_MODELS_PROVIDER"
+	}
+	if s.Remote.Status != "ok" && s.Remote.Status != "service_offline" {
+		return "E_CODEX_MODELS_REMOTE"
+	}
+	if s.Bundled.Status != "ok" && s.Bundled.Status != "cli_bundled_unsupported" {
+		return "E_CODEX_MODELS_BUNDLED"
+	}
+	return ""
+}
+
+// The child returns only an exit status. Use the observation it just wrote,
+// never an earlier failure when the launcher or cache itself is unavailable.
+func modelRefreshFailure(c Config, since time.Time) (string, time.Time) {
+	state, err := loadModelState(modelCachePath(c))
+	checked, parseErr := time.Parse(time.RFC3339, state.Checked)
+	if err != nil || parseErr != nil || checked.Before(since) {
+		return "E_UPDATE_REFRESH", time.Time{}
+	}
+	if code := state.failureCode(); code != "" {
+		retryAt, _ := time.Parse(time.RFC3339, state.Provider.RetryAt)
+		return code, retryAt
+	}
+	return "E_UPDATE_REFRESH", time.Time{}
+}
+
 func catalogStatus(lang, code string) string {
-	if strings.HasPrefix(code, "http_") {
+	if modelHTTPStatus.MatchString(code) {
+		switch code {
+		case "http_401":
+			return Text(lang, "HTTP 401 — check the selected provider's API key and its availability to the scheduler", "HTTP 401，检查所选供应商的 API 密钥及定时任务能否读取该密钥")
+		case "http_403":
+			return Text(lang, "HTTP 403 — check the provider's access policy for /models", "HTTP 403，检查供应商对 /models 的访问限制")
+		case "http_429":
+			return Text(lang, "HTTP 429 — provider rate limit", "HTTP 429，供应商限流")
+		}
 		return "HTTP " + strings.TrimPrefix(code, "http_")
 	}
 	labels := map[string][2]string{
-		"ok":                          {"ok", "成功"},
-		"never_checked":               {"never checked", "尚未检查"},
-		"offline_mode":                {"offline policy", "当前为离线模式"},
-		"service_offline":             {"service offline", "服务未启动"},
-		"unknown_provider_endpoint":   {"provider endpoint unknown", "供应商地址未知"},
-		"invalid_provider_config":     {"invalid provider config", "供应商配置无法读取"},
-		"unsafe_provider_endpoint":    {"invalid or unsafe provider endpoint", "供应商地址格式或安全条件不符"},
-		"provider_unreachable":        {"provider unreachable", "无法连接供应商"},
-		"credential_unavailable":      {"credential unavailable", "缺少或无法读取凭据"},
-		"incomplete_provider_catalog": {"provider returned an incomplete list", "供应商目录不完整"},
-		"invalid_model_id":            {"unexpected model ID format", "模型 ID 格式异常"},
-		"cli_unavailable":             {"CLI unavailable", "未找到 CLI"},
-		"cli_bundled_unsupported":     {"CLI does not expose its bundled catalog", "此 CLI 未提供内置目录查询"},
-		"invalid_bundled_catalog":     {"invalid bundled catalog", "内置目录格式异常"},
-		"cli_probe_failed":            {"CLI probe failed", "CLI 探测失败"},
-		"handshake_failed":            {"service handshake failed", "服务握手失败"},
-		"service_catalog_failed":      {"model/list failed or incomplete", "model/list 失败或返回不完整"},
+		"ok":                              {"ok", "成功"},
+		"never_checked":                   {"never checked", "尚未检查"},
+		"offline_mode":                    {"offline policy", "当前为离线模式"},
+		"service_offline":                 {"service offline", "服务未启动"},
+		"unknown_provider_endpoint":       {"provider endpoint unknown", "供应商地址未知"},
+		"invalid_provider_config":         {"invalid provider config", "供应商配置无法读取"},
+		"unsafe_provider_endpoint":        {"invalid or unsafe provider endpoint", "供应商地址格式或安全条件不符"},
+		"provider_unreachable":            {"provider unreachable", "无法连接供应商"},
+		"credential_unavailable":          {"API key unavailable; check env_key and the protected API key reference", "缺少 API 密钥，请检查 env_key 和受保护的密钥引用"},
+		"credential_unreadable":           {"check API key file permissions and format", "请检查密钥文件的权限及格式"},
+		"provider_auth_unsupported":       {"provide an API key via env_key to query /models", "查询 /models 需要通过 env_key 提供 API 密钥"},
+		"provider_auth_endpoint_mismatch": {"check the provider URL; set env_key explicitly or match codex.base_url exactly", "请核实供应商地址，显式指定 env_key 或让 codex.base_url 与供应商地址完全一致"},
+		"chatgpt_session_only":            {"ChatGPT login only; API-key lookup skipped", "仅使用 ChatGPT 登录，已跳过 API 密钥目录查询"},
+		"incomplete_provider_catalog":     {"provider returned an incomplete list", "供应商目录不完整"},
+		"invalid_model_id":                {"unexpected model ID format", "模型 ID 格式异常"},
+		"cli_unavailable":                 {"CLI unavailable", "未找到 CLI"},
+		"cli_bundled_unsupported":         {"CLI does not expose its bundled catalog", "此 CLI 未提供内置目录查询"},
+		"invalid_bundled_catalog":         {"invalid bundled catalog", "内置目录格式异常"},
+		"cli_probe_failed":                {"CLI probe failed", "CLI 探测失败"},
+		"handshake_failed":                {"service handshake failed", "服务握手失败"},
+		"service_catalog_failed":          {"model/list failed or incomplete", "model/list 失败或返回不完整"},
 	}
 	if label, ok := labels[code]; ok {
 		return Text(lang, label[0], label[1])
@@ -468,6 +608,9 @@ func printModelState(c Config, s modelState, format string) error {
 		if o.LastSuccess != "" {
 			fmt.Printf("  %s %s", Text(c.Language, "last success", "上次成功"), o.LastSuccess)
 		}
+		if o.RetryAt != "" {
+			fmt.Printf("  %s %s", Text(c.Language, "retry after", "最早重试时间"), o.RetryAt)
+		}
 		fmt.Println()
 		if len(o.Models) > 0 {
 			ids := make([]string, 0, len(o.Models))
@@ -478,7 +621,11 @@ func printModelState(c Config, s modelState, format string) error {
 				}
 				ids = append(ids, label)
 			}
-			fmt.Println("  " + strings.Join(ids, ", "))
+			label := ""
+			if status != "ok" {
+				label = Text(c.Language, "Last successful list: ", "上次成功的列表：")
+			}
+			fmt.Println("  " + label + strings.Join(ids, ", "))
 		}
 	}
 	return nil
@@ -518,7 +665,7 @@ func CodexModelsCommand(c Config, binary string, args []string, format string) e
 	if err != nil {
 		return err
 	}
-	now := time.Now().UTC().Format(time.RFC3339)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
 	sel, p, status := readProvider(c)
 	key := sha256.Sum256([]byte(sel.Name + "\x00" + p.Base + "\x00" + p.Key))
 	state := modelState{Checked: now, ProviderID: sel.Name, ProviderKey: fmt.Sprintf("%x", key[:12]), CatalogOverride: sel.Override != ""}
@@ -547,13 +694,7 @@ func CodexModelsCommand(c Config, binary string, args []string, format string) e
 			return err
 		}
 	}
-	if state.Provider.Status != "ok" && state.Provider.Status != "offline_mode" {
-		return ErrModelRefresh
-	}
-	if state.Remote.Status != "ok" && state.Remote.Status != "service_offline" {
-		return ErrModelRefresh
-	}
-	if state.Bundled.Status != "ok" && state.Bundled.Status != "cli_bundled_unsupported" {
+	if state.failureCode() != "" {
 		return ErrModelRefresh
 	}
 	return nil

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -22,6 +23,11 @@ func containsComponent(names []string, name string) bool {
 }
 
 var toolVersion = regexp.MustCompile(`(?:^|[ /v])([0-9]+\.[0-9]+(?:\.[0-9]+)?[a-z]?)(?:\.windows\.[0-9]+)?(?:[ \r\n(]|$)`)
+var condaVersion = regexp.MustCompile(`(?im)^(?:(conda|mamba)\s+)?([0-9]+\.[0-9]+\.[0-9]+)\s*$`)
+var condaPluginError = regexp.MustCompile(`(?i)(error (?:while )?loading conda (?:entry point|plugin)|(?:ImportError|ModuleNotFoundError):|cannot import name |failed to load conda plugin)`)
+
+const condaProbeTimeout = 120 * time.Second
+
 var tmuxVersion = regexp.MustCompile(`^([0-9]+)\.([0-9]+)([a-z]?)$`)
 
 func knownComponentVersion(component, v string) bool {
@@ -59,7 +65,15 @@ func componentTool(c Config, component string) (string, bool) {
 		candidates = append(candidates, filepath.Join(h, "software", "mihomo", name), filepath.Join(prefix, "mihomo", name))
 	case "github", "tmux":
 		candidates = append(candidates, filepath.Join(h, ".local", "bin", name), filepath.Join(h, ".local", "envpilot", "bin", name))
-	case "conda", "mamba":
+	case "mamba":
+		// A Mamba in another distribution or project is outside this base.
+		conda, _ := componentTool(c, "conda")
+		if conda == "" {
+			return "", false
+		}
+		path := mambaInBase(conda)
+		return path, path != ""
+	case "conda":
 		dist := c.Conda.Distribution + "3"
 		bases := []string{filepath.Join(prefix, dist), filepath.Join(h, dist), filepath.Join(h, "software", dist)}
 		other := "anaconda3"
@@ -72,9 +86,6 @@ func componentTool(c Config, component string) (string, bool) {
 		}
 		for _, base := range bases {
 			candidates = append(candidates, filepath.Join(base, "bin", name))
-			if component == "mamba" {
-				candidates = append(candidates, filepath.Join(base, "condabin", name))
-			}
 			if runtime.GOOS == "windows" {
 				candidates = append(candidates, filepath.Join(base, "Scripts", name+".exe"), filepath.Join(base, "Library", "bin", name+".exe"))
 			}
@@ -92,7 +103,7 @@ func componentTool(c Config, component string) (string, bool) {
 	}
 	// A pinned prefix names an installation. A similarly named command in
 	// another environment must not be reported as its installed version.
-	if (component == "conda" || component == "mamba") && c.Conda.Prefix != "" {
+	if component == "conda" && c.Conda.Prefix != "" {
 		return "", false
 	}
 	names := []string{name}
@@ -112,6 +123,15 @@ func installedComponent(c Config, component string) (string, error) {
 	if path == "" {
 		return "", nil
 	}
+	v, err := componentVersionAt(path, component)
+	if err == nil && component == "conda" {
+		home, _ := os.UserHomeDir()
+		err = checkCondaPlugins(path, filepath.Join(home, ".condarc"), v)
+	}
+	return v, err
+}
+
+func componentVersionAt(path, component string) (string, error) {
 	arg := "--version"
 	if component == "tmux" {
 		arg = "-V"
@@ -122,11 +142,19 @@ func installedComponent(c Config, component string) (string, error) {
 	timeout := 10 * time.Second
 	conda := component == "conda" || component == "mamba"
 	if conda {
-		timeout = 60 * time.Second
+		timeout = condaProbeTimeout
 	}
 	b, err := probeVersionOutput(path, arg, timeout, conda)
 	if err != nil {
 		return "", err
+	}
+	if conda {
+		for _, fields := range condaVersion.FindAllStringSubmatch(string(b), -1) {
+			if strings.EqualFold(fields[1], component) || fields[1] == "" && component == "mamba" {
+				return fields[2], nil
+			}
+		}
+		return "", fmt.Errorf("E_UPDATE_PROBE_FORMAT")
 	}
 	match := toolVersion.FindStringSubmatch(string(b))
 	if len(match) < 2 {
@@ -183,9 +211,16 @@ func probeVersionOutput(path, arg string, timeout time.Duration, conda bool) ([]
 	}
 	cmd.Env = env
 	cmd.WaitDelay = time.Second
+	var diagnostic bytes.Buffer
+	if conda {
+		cmd.Stderr = &diagnostic
+	}
 	b, err := cmd.Output()
 	if ctx.Err() == context.DeadlineExceeded {
 		return nil, fmt.Errorf("E_UPDATE_PROBE_TIMEOUT")
+	}
+	if conda && condaPluginError.Match(diagnostic.Bytes()) {
+		return nil, condaPlugin
 	}
 	if err != nil {
 		return nil, fmt.Errorf("E_UPDATE_PROBE_COMMAND")

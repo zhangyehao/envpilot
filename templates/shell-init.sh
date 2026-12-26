@@ -45,6 +45,16 @@ envpilot_codex_ready() { envpilot codex remote ready "$@"; }
 # User customizations remain user-owned and run only in interactive shells.
 case $- in
     *i*)
+        if [ -t 0 ] && [ -t 2 ] && [ -d "$__envpilot_config_dir/updates" ]; then
+            __envpilot_notice_core="${ENVPILOT_ROOT:-}/bin/envpilot-core"
+            if [ ! -x "$__envpilot_notice_core" ] && [ -r "$__envpilot_config_dir/core-path" ]; then
+                IFS= read -r __envpilot_notice_core < "$__envpilot_config_dir/core-path" || :
+            fi
+            if [ -x "$__envpilot_notice_core" ]; then
+                "$__envpilot_notice_core" show-notices --config "${ENVPILOT_CONFIG_FILE:-$__envpilot_config_dir/config.yaml}" --lang "${ENVPILOT_LANG:-auto}" || :
+            fi
+            unset __envpilot_notice_core
+        fi
         if [ -n "${BASH_VERSION:-}" ] && [ -r "$__envpilot_config_dir/shell/completion-bash.sh" ]; then
             # shellcheck disable=SC1091 # Installed for this shell by apply-shell.
             . "$__envpilot_config_dir/shell/completion-bash.sh"

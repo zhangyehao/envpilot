@@ -117,7 +117,11 @@ func TestLauncherUsesLivePathsAndPreservesCustomizations(t *testing.T) {
 		t.Fatal(err)
 	}
 	userBin := filepath.Join(h, "sites", "bin")
-	if got := filepath.SplitList(scheduledPath(h, []string{userBin, userBin})); !reflect.DeepEqual(got, []string{h, userBin}) {
+	want := []string{h, userBin}
+	if runtime.GOOS != "windows" {
+		want = append(want, "/usr/local/sbin", "/usr/sbin", "/sbin")
+	}
+	if got := filepath.SplitList(scheduledPath(h, []string{userBin, userBin})); !reflect.DeepEqual(got, want) {
 		t.Fatal(got)
 	}
 	if runtime.GOOS != "windows" {

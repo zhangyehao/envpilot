@@ -29,6 +29,9 @@ func (p Updates) forComponent(name string) Updates {
 }
 
 func validateMaintenance(u Updates) error {
+	if u.AlertAfterWindows < 1 || u.AlertAfterWindows > 365 {
+		return fmt.Errorf("updates.alert_after_windows: expected 1-365")
+	}
 	switch u.Network {
 	case "inherit", "direct", "proxy":
 	default:
@@ -82,6 +85,14 @@ func dueAt(prev UpdateResult, p Updates, now time.Time) time.Time {
 	}
 	switch prev.Status {
 	case "failed":
+		if prev.Component == "models" {
+			// A rejected provider key will not improve with hourly requests.
+			due := prev.LastAttempt.Add(time.Duration(p.IntervalDays) * 24 * time.Hour)
+			if prev.RetryAt.After(due) {
+				return prev.RetryAt
+			}
+			return due
+		}
 		if !prev.RetryAt.IsZero() {
 			return prev.RetryAt
 		}
@@ -182,6 +193,22 @@ func (u updateRunner) run(c Config, root, path string, force bool) (UpdateState,
 	host, _ := os.Hostname()
 	owner := maintenanceOwner(c.Updates.MaintenanceHost, host)
 	previous := map[string]UpdateResult{}
+	// The status file is authoritative. A crash between its atomic rename and
+	// the notice journal is repaired even if no component is due on this wake.
+	project := func() error {
+		return (scheduledTrigger{Notify: &c.Updates.Notify, results: state.Results}).save(path)
+	}
+	if len(state.Results) != 0 {
+		if err := project(); err != nil {
+			return state, err
+		}
+	}
+	checkpoint := func() error {
+		if err := writeMaintenanceState(path, state); err != nil {
+			return err
+		}
+		return project()
+	}
 	for _, r := range state.Results {
 		// State files prior to 0.5.0 have only a batch attempt timestamp.
 		if r.LastAttempt.IsZero() && r.Status != "never" && r.Status != "other_host" {
@@ -200,7 +227,7 @@ func (u updateRunner) run(c Config, root, path string, force bool) (UpdateState,
 		state.Results = append(state.Results, r)
 	}
 	state.NextCheck = time.Time{}
-	didWork := false
+	didWork, failedThisRun := false, false
 	for i, name := range names {
 		p := taskPolicy(c.Updates, name)
 		// The maintenance host owns shared installations. Each node owns its
@@ -224,6 +251,7 @@ func (u updateRunner) run(c Config, root, path string, force bool) (UpdateState,
 			if err := u.verify(false); err != nil {
 				return state, err
 			}
+			started := u.now()
 			r, err = u.check(c, root, path, r, p, !force)
 			if err != nil {
 				// Finished components were already recorded. Leave the interrupted
@@ -231,15 +259,9 @@ func (u updateRunner) run(c Config, root, path string, force bool) (UpdateState,
 				return state, err
 			}
 			r.LastAttempt = u.now().UTC()
-			if r.Status == "failed" {
-				r.ConsecutiveFailures++
-			} else {
-				if previous[name].ConsecutiveFailures > 0 {
-					r.LastRecovery = r.LastAttempt
-				}
-				r.ConsecutiveFailures = 0
-			}
-			if r.Status != "failed" && r.Status != "deferred" && r.Status != "not_installed" && r.Status != "external" && r.Status != "unmanaged_version" {
+			r.observeMaintenance(p, started, force)
+			failedThisRun = failedThisRun || r.Status == "failed"
+			if r.successfulObservation() {
 				r.LastSuccess = r.LastAttempt
 			}
 			if r.Status == "updated" || r.Status == "refreshed" {
@@ -254,7 +276,7 @@ func (u updateRunner) run(c Config, root, path string, force bool) (UpdateState,
 		// A later component can time out, or the launcher can be interrupted.
 		// Commit each completed observation while the update lock is still held.
 		if checked && i+1 < len(names) {
-			if err := writeMaintenanceState(path, state); err != nil {
+			if err := checkpoint(); err != nil {
 				return state, err
 			}
 		}
@@ -270,15 +292,17 @@ func (u updateRunner) run(c Config, root, path string, force bool) (UpdateState,
 	}
 	failed := false
 	for _, r := range state.Results {
-		failed = failed || r.Status == "failed"
+		if r.Status == "failed" {
+			failed = true
+		}
 	}
 	if didWork && !failed {
 		state.LastSuccess = now
 	}
 	if !reflect.DeepEqual(oldState, state) {
-		err = writeMaintenanceState(path, state)
+		err = checkpoint()
 	}
-	if err == nil && didWork && failed {
+	if err == nil && didWork && failedThisRun {
 		return state, fmt.Errorf("E_UPDATE_FAILED")
 	}
 	return state, err
@@ -293,7 +317,7 @@ func writeMaintenanceState(path string, state UpdateState) error {
 }
 
 func probeCode(err error) string {
-	for _, code := range []string{"E_UPDATE_PROBE_TIMEOUT", "E_UPDATE_PROBE_COMMAND", "E_UPDATE_PROBE_FORMAT"} {
+	for _, code := range []string{"E_UPDATE_PROBE_TIMEOUT", "E_UPDATE_PROBE_COMMAND", "E_UPDATE_PROBE_FORMAT", "E_CONDA_PLUGIN"} {
 		if err.Error() == code || strings.HasPrefix(err.Error(), code+":") {
 			return code
 		}
@@ -302,6 +326,12 @@ func probeCode(err error) string {
 }
 
 func actionError(r UpdateResult, err error, code string) UpdateResult {
+	if r.Component == "conda" || r.Component == "mamba" {
+		if status, detail := condaActionFailure(err); status != "" {
+			r.Status, r.ErrorCode = status, detail
+			return r
+		}
+	}
 	var exit *exec.ExitError
 	if r.Component == "codex" && errors.As(err, &exit) && exit.ExitCode() == 75 {
 		r.PendingSwitch = true
@@ -341,7 +371,13 @@ func (u updateRunner) check(c Config, root, path string, r UpdateResult, p Updat
 		if err := u.verify(name == "subscription"); err != nil {
 			return r, err
 		}
+		started := time.Now().UTC()
 		if err = u.task(c, root, path, name); err != nil {
+			if name == "models" {
+				r.Status = "failed"
+				r.ErrorCode, r.RetryAt = modelRefreshFailure(c, started)
+				return r, nil
+			}
 			return actionError(r, err, "E_UPDATE_REFRESH"), nil
 		}
 		r.Status = "checked"
@@ -430,7 +466,11 @@ func (u updateRunner) check(c Config, root, path string, r UpdateResult, p Updat
 		if name == "codex" {
 			r.PendingSwitch = true
 		}
-		return actionError(r, err, "E_UPDATE_APPLY"), nil
+		r = actionError(r, err, "E_UPDATE_APPLY")
+		if r.Status == "failed" {
+			r.FailedInstall = true
+		}
+		return r, nil
 	}
 	if name == "envpilot" {
 		if b, e := os.ReadFile(commandRegistryPath()); e == nil {
@@ -438,15 +478,24 @@ func (u updateRunner) check(c Config, root, path string, r UpdateResult, p Updat
 		}
 	}
 	actual, err := u.installed(c, root, name)
-	if err != nil || !knownComponentVersion(name, actual) || ((name == "codex" || name == "envpilot") && newerVersion(r.Latest, actual)) {
+	if err != nil || !knownComponentVersion(name, actual) {
+		r.FailedInstall = true
+		r.Status, r.ErrorCode = "failed", "E_UPDATE_VERIFY"
+		return r, nil
+	}
+	r.Installed = actual
+	if newerComponentVersion(name, v, actual) || ((name == "codex" || name == "envpilot") && newerVersion(r.Latest, actual)) {
+		r.FailedInstall = true
 		r.Status, r.ErrorCode = "failed", "E_UPDATE_VERIFY"
 		return r, nil
 	}
 	r.Status = "updated"
 	r.PendingSwitch = false
-	if actual == v {
-		r.Status = "compatible"
+	if !newerComponentVersion(name, actual, v) {
+		r.Status = "unchanged"
+		if name != "conda" && name != "mamba" {
+			r.Status, r.ErrorCode, r.FailedInstall = "failed", "E_UPDATE_VERSION_LAG", true
+		}
 	}
-	r.Installed = actual
 	return r, nil
 }

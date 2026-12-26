@@ -143,16 +143,7 @@ function Apply-EnvpilotConfig {
 
 function Update-EnvpilotSelf {
     if (-not (Test-Path -LiteralPath (Join-Path $Script:Root '.git'))) { Invoke-EnvpilotCore self-update; return }
-    if (git -C $Script:Root status --porcelain) { throw 'Save local changes before self-update.' }
-    git -C $Script:Root fetch origin --tags
-    if ($LASTEXITCODE -ne 0) { throw 'Could not fetch releases.' }
-    $tag = git -C $Script:Root tag --list 'v[0-9]*' --sort=-version:refname | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' } | Select-Object -First 1
-    if (-not $tag) { throw 'No stable release found.' }
-    git -C $Script:Root merge-base --is-ancestor HEAD $tag
-    if ($LASTEXITCODE -ne 0) { throw 'Checkout is ahead of or diverged from the release; files were preserved.' }
-    Save-EnvpilotSnapshot
-    git -C $Script:Root merge --ff-only $tag
-    if ($LASTEXITCODE -ne 0) { throw 'Fast-forward update failed.' }
+    Invoke-EnvpilotCore source-update --target (Get-EnvpilotProfileTarget)
     $shellExe = if ($PSVersionTable.PSEdition -eq 'Core') { Join-Path $PSHOME 'pwsh.exe' } else { Join-Path $PSHOME 'powershell.exe' }
     $configPath = if ($Script:Config) { $Script:Config } else { Join-Path $Script:ConfigDir 'config.yaml' }
     $previousApply = $env:EP_CONFIG_APPLY

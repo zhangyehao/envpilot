@@ -2,6 +2,9 @@ name: test
 
 on:
   push:
+    # Bot PRs already test the merged tree. Stable tags run this same suite
+    # through release-assets.yml before the publisher is allowed to run.
+    branches: ["**", "!codex/update-manifests", "!codex/update-mihomo-cache"]
   pull_request:
   workflow_call:
     inputs:
@@ -42,22 +45,35 @@ jobs:
           bash tests/test-git-build.sh
           bash tests/test-mihomo-cli.sh
           bash tests/test-mihomo.sh
-      - name: Verify real Codex 0.156.0 lifecycle
-        run: |
-          set -euo pipefail
-          fixture="$RUNNER_TEMP/envpilot-codex-0.156.0"
-          mkdir -p "$fixture"
-          curl -fsSL --connect-timeout 15 --max-time 180 --retry 3 \
-            https://github.com/openai/codex/releases/download/rust-v0.156.0/codex-package-x86_64-unknown-linux-musl.tar.gz \
-            -o "$fixture/codex.tar.gz"
-          echo "e8b744b03adb90b296bf632c8a29167e75ea1b9d2980e49d3dfc6e84f5dba749  $fixture/codex.tar.gz" | sha256sum -c -
-          tar -xzf "$fixture/codex.tar.gz" -C "$fixture"
-          rm "$fixture/codex.tar.gz"
-          bash tests/test-codex-real.sh "$fixture" 0.156.0
-      - name: Verify the manifest candidate's real Codex lifecycle
+      - name: Resolve standalone Codex package checksums
+        id: codex
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/test-codex-candidate.sh
+        run: bash scripts/test-codex-candidate.sh --resolve >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v5
+        id: codex-cache
+        with:
+          path: |
+            ${{ runner.temp }}/envpilot-codex/fixed.tar.gz
+            ${{ runner.temp }}/envpilot-codex/candidate.tar.gz
+          key: codex-linux-musl-v1-${{ steps.codex.outputs.fixed }}-${{ steps.codex.outputs.candidate }}
+          restore-keys: codex-linux-musl-v1-${{ steps.codex.outputs.fixed }}-
+      - name: Prefetch and verify both Codex archives, including restored files
+        timeout-minutes: 15
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/test-codex-candidate.sh --prefetch
+      - uses: actions/cache/save@v5
+        if: steps.codex-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ${{ runner.temp }}/envpilot-codex/fixed.tar.gz
+            ${{ runner.temp }}/envpilot-codex/candidate.tar.gz
+          key: ${{ steps.codex-cache.outputs.cache-primary-key }}
+      - name: Verify real Codex 0.156.0 lifecycle
+        run: bash scripts/test-codex-candidate.sh --test-fixed
+      - name: Verify the manifest candidate's real Codex lifecycle
+        run: bash scripts/test-codex-candidate.sh --test-candidate
       - name: Check shell scripts and open both bundled GeoIP databases
         run: |
           sudo apt-get update
@@ -116,4 +132,5 @@ jobs:
           ./tests/test-cli-basics.ps1
           ./tests/test-envpilot.ps1
           ./tests/test-config.ps1
+          ./tests/test-conda-update.ps1
           ./tests/test-mihomo.ps1

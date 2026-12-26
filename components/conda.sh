@@ -16,6 +16,9 @@ ep_conda_bin()
         printf '%s' "$candidate"
         return 0
     fi
+    if [ "${EP_CONDA_DISTRIBUTION:-miniconda}" = anaconda ] && ep_requested_conda_bin; then
+        return 0
+    fi
     for candidate in \
         "$EP_PREFIX/miniconda3/bin/conda" \
         "$HOME/miniconda3/bin/conda" \
@@ -25,11 +28,7 @@ ep_conda_bin()
         "$HOME/software/anaconda3/bin/conda"; do
         [ -x "$candidate" ] && { printf '%s' "$candidate"; return 0; }
     done
-    if ep_command_exists conda; then
-        command -v conda
-        return 0
-    fi
-    return 1
+    type -P conda
 }
 
 ep_requested_conda_bin()
@@ -347,48 +346,51 @@ ep_write_condarc()
 
 ep_update_conda()
 {
-    local conda_path="$1"
-    local before_version after_version solver preview_config
-    before_version="$(ep_run_conda_clean "$conda_path" --version 2>/dev/null || true)"
-    ep_log "Component: conda"
-    ep_log "Current Conda: ${before_version:-unknown} at $conda_path"
-    ep_log "Update strategy: let Conda resolve the newest compatible base conda package for this platform."
-    solver="$(ep_conda_preferred_solver "$conda_path")"
-    ep_log "Conda update solver: $solver"
+    local conda_path="$1" component="${2:-conda}" tool="${3:-$1}"
+    local preview_config plan after_version status
+    ep_log "Component: $component"
 
     if [ "$EP_MODE" = "offline" ]; then
-        ep_warn "Offline mode cannot resolve a newer Conda package; keeping ${before_version:-the current version}."
-        ep_state_mark_done conda
-        ep_report_event conda skipped "offline update requires a prepared package cache" "$before_version" "$HOME/.condarc" "$conda_path"
+        ep_warn "Offline mode cannot resolve a newer Conda package; keeping the current version."
+        ep_state_mark_done "$component"
+        ep_report_event "$component" skipped "offline update requires a prepared package cache" "" "$HOME/.condarc" "$tool"
         return 0
     fi
 
     preview_config="$HOME/.condarc"
-    if [ ! -f "$preview_config" ] || [ "${ENVPILOT_CONDA_CONDARC_POLICY:-preserve}" = template ]; then
+    if [ "$component" = conda ] && { [ ! -f "$preview_config" ] || [ "${ENVPILOT_CONDA_CONDARC_POLICY:-preserve}" = template ]; }; then
         preview_config="$ENVPILOT_ROOT/templates/condarc"
         ep_core conda-preview -- condarc "$preview_config" || ep_die "Could not preview .condarc."
-    else
-        ep_log "Conda update uses your existing .condarc."
     fi
-    if ! (set -o pipefail
-        ep_run_conda_with_config "$preview_config" "$conda_path" update -n base -y --solver "$solver" conda --dry-run --json 2>/dev/null |
-            ep_core conda-preview -- packages
-    ); then
-        ep_die "Conda could not preview the base transaction. Run conda update -n base conda --dry-run to inspect the solver on this host."
-    fi
-    ep_confirm "Update the Conda base command to the newest compatible package?" "yes" || {
-        ep_report_event conda skipped "user declined update" "$before_version" "" "$conda_path"
+    local -a transaction=(conda-transaction -- "$component" "$conda_path" "$tool" "$preview_config")
+    plan="$(ep_core "${transaction[@]}")" || {
+        status=$?
+        case "$status" in
+            77|82|83)
+                ep_report_event "$component" blocked "no safe base upgrade (code $status)" "" "$HOME/.condarc" "$tool"
+                if [ "${ENVPILOT_UPDATE_ORIGIN:-manual}" != automatic ]; then
+                    ep_history_finish "$status" || true
+                    return 0
+                fi ;;
+            *) ep_report_event "$component" failed "base preview failed (code $status)" "" "$HOME/.condarc" "$tool" ;;
+        esac
+        return "$status"
+    }
+    ep_confirm "Apply the previewed base package changes?" "yes" || {
+        ep_report_event "$component" skipped "user declined update" "${plan%%:*}" "" "$tool"
         return 0
     }
-    ep_write_condarc "$conda_path" || ep_die "Could not write .condarc."
-    if ! ep_run_conda_clean "$conda_path" update -n base -y --solver "$solver" conda; then
-        ep_report_event conda failed "conda self-update failed" "$before_version" "$HOME/.condarc" "$conda_path"
-        ep_die "Conda update failed. The existing installation remains at $conda_path."
+    after_version="$(ep_core "${transaction[@]}" "$plan")" || {
+        status=$?
+        ep_report_event "$component" failed "base upgrade failed (code $status)" "${plan%%:*}" "$HOME/.condarc" "$tool"
+        return "$status"
+    }
+    if [ "$component" = conda ]; then
+        ep_write_condarc "$conda_path" || ep_die "Could not write .condarc."
     fi
-    after_version="$(ep_run_conda_clean "$conda_path" --version 2>/dev/null || true)"
-    ep_state_mark_done conda
-    ep_report_event conda updated "resolved newest compatible base conda package" "$after_version" "$HOME/.condarc" "$conda_path"
-    ep_log "Conda update complete: ${before_version:-unknown} -> ${after_version:-unknown}"
+    ep_state_mark_done "$component"
+    ep_report_event "$component" updated "verified base package upgrade" "$after_version" "$HOME/.condarc" "$tool"
+    ep_log "$component: ${plan%%:*} -> $after_version"
 }
 
 ep_install_conda()
@@ -406,7 +408,7 @@ ep_install_conda()
     if [ -x "$target_conda" ]; then
         if [ "$EP_UPGRADE" = "1" ]; then
             ep_update_conda "$target_conda"
-            return 0
+            return
         fi
         ep_log "Conda already available at requested target: $target_conda"
         ep_write_condarc "$target_conda"
@@ -422,7 +424,7 @@ ep_install_conda()
     if existing_conda="$(ep_requested_conda_bin 2>/dev/null)"; then
         if [ "$EP_UPGRADE" = "1" ]; then
             ep_update_conda "$existing_conda"
-            return 0
+            return
         fi
         ep_log "$(ep_conda_distribution_label) already available: $existing_conda"
         ep_write_condarc "$existing_conda"
@@ -434,7 +436,7 @@ ep_install_conda()
     if existing_conda="$(ep_conda_bin 2>/dev/null)"; then
         if [ "$EP_UPGRADE" = "1" ]; then
             ep_update_conda "$existing_conda"
-            return 0
+            return
         fi
         ep_log "Conda already available at $existing_conda; requested $(ep_conda_distribution_label) target is missing, so installation will continue side by side."
     fi

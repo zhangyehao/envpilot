@@ -153,26 +153,17 @@ run_codex_enable() { ep_init; ep_platform_detect; ep_codex_remote_enable; }
 
 ep_self_update()
 {
-    local tag previous snapshot
     ep_init
     if [ ! -d "$ENVPILOT_ROOT/.git" ] && [ ! -f "$ENVPILOT_ROOT/.git" ]; then
         ep_core self-update
         return
     fi
-    [ -z "$(git -C "$ENVPILOT_ROOT" status --porcelain)" ] || ep_die 'Commit or save local changes before self-update.'
-    git -C "$ENVPILOT_ROOT" fetch origin --tags
-    tag="$(git -C "$ENVPILOT_ROOT" tag --list 'v[0-9]*' --sort=-version:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1)"
-    [ -n "$tag" ] || ep_die 'No stable envpilot tag found.'
-    previous="$(git -C "$ENVPILOT_ROOT" rev-parse HEAD)"
-    git -C "$ENVPILOT_ROOT" merge-base --is-ancestor HEAD "$tag" || ep_die 'The checkout is ahead of or diverged from the stable release; no files were changed.'
-    snapshot="$(ep_core snapshot)" || return 1
-    ep_log "Snapshot: $snapshot"
-    git -C "$ENVPILOT_ROOT" merge --ff-only "$tag"
+    ep_core source-update || return 1
     # Execute the updated entrypoint so copied scripts use the new implementation.
     if ! EP_CONFIG_APPLY=1 bash "$ENVPILOT_ROOT/envpilot.sh" apply-shell --yes --non-interactive --config "${EP_CONFIG_FILE:-${ENVPILOT_CONFIG_DIR:-$HOME/.config/envpilot}/config.yaml}"; then
-        ep_warn "Shell migration needs review. Previous source commit: $previous; managed-file snapshot is available through envpilot restore."
+        ep_warn "Shell migration needs review. See the previous source commit above and use envpilot restore for managed files."
         return 1
     fi
-    ep_core refresh
-    ep_log "envpilot updated to $tag."
+    ep_core refresh || return 1
+    ep_log "envpilot updated to v$(tr -d '\r\n' < "$ENVPILOT_ROOT/VERSION")."
 }

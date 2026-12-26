@@ -33,10 +33,17 @@ func MigrateShellConfig(r Resolved, root string, out io.Writer) error {
 		home, err := os.UserHomeDir()
 		before, _ := os.ReadFile(commandRegistryPath())
 		previous := strings.TrimSpace(string(before))
-		version, _ := os.ReadFile(filepath.Join(previous, "VERSION"))
 		releases := filepath.Join(home, ".local", "share", "envpilot", "releases")
-		if err == nil && sameDirectory(filepath.Dir(root), releases) && !sameDirectory(previous, root) &&
-			(previous == "" || newerVersion("0.6.0", strings.TrimSpace(string(version)))) {
+		if err == nil && sameDirectory(filepath.Dir(root), releases) && !sameDirectory(previous, root) {
+			// Read both versions from the packages so a new release cannot
+			// silently forget to bump a hard-coded migration threshold.
+			if previous != "" {
+				version, oldErr := os.ReadFile(filepath.Join(previous, "VERSION"))
+				candidate, newErr := os.ReadFile(filepath.Join(root, "VERSION"))
+				if oldErr == nil && newErr == nil && !newerVersion(strings.TrimSpace(string(candidate)), strings.TrimSpace(string(version))) {
+					return MigrateConfig(r, true, out)
+				}
+			}
 			if err := migrateConfig(r, false, io.Discard); err != nil {
 				return err
 			}

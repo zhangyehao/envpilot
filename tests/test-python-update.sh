@@ -34,6 +34,9 @@ grep -Fq 'Python archive SHA-256 verified.' "$fixture/first.log"
 current="$fixture/install/python/current"
 old="$(readlink "$current")"
 test "$("$current/bin/python3" --version)" = 'Python 3.15.2'
+# Use the real installer and local HTTP server; only release discovery is stubbed.
+python3 "$ROOT/tests/test-python-download.py" "$archive" "$fixture"
+old="$(readlink "$current")"
 # A missing digest or corruption leaves the same tested generation active.
 mv "$fixture/assets/SHA256SUMS" "$fixture/assets/sums.bak"
 if update > "$fixture/missing.log" 2>&1; then echo 'unverified package accepted'; exit 1; fi

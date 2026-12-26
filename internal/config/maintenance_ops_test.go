@@ -18,7 +18,7 @@ func TestScheduledFailureIsVisibleThroughIdleAndRecovery(t *testing.T) {
 	host, _ := os.Hostname()
 	path := filepath.Join(Dir(), "config.yaml")
 	root := t.TempDir()
-	if err := WriteAtomic(path, []byte("updates:\n  envpilot: true\n  components: []\n  models: {enabled: false}\n  notify: true\n"), 0600); err != nil {
+	if err := WriteAtomic(path, []byte("updates:\n  envpilot: true\n  components: []\n  models: {enabled: false}\n  notify: true\n  alert_after_windows: 1\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	r, err := Load(path, nil)
@@ -175,10 +175,10 @@ func TestLegacyBundleConfigHandoffWaitsForOldHistory(t *testing.T) {
 	home, _ := os.UserHomeDir()
 	t.Setenv("ENVPILOT_CONFIG_DIR", filepath.Join(home, "custom config dir"))
 	old := t.TempDir()
-	target := filepath.Join(home, ".local", "share", "envpilot", "releases", "0.6.0-test")
-	original := []byte("# keep\nupdates:\n  interval_days: 7\n")
+	target := filepath.Join(home, ".local", "share", "envpilot", "releases", "0.7.0-test")
+	original := []byte("# keep\nupdates:\n  interval_days: 7\n  notify: false\n")
 	path := filepath.Join(Dir(), "config.yaml")
-	for k, value := range map[string][]byte{path: original, commandRegistryPath(): []byte(old), filepath.Join(old, "VERSION"): []byte("0.5.1"), filepath.Join(target, "VERSION"): []byte("0.6.0")} {
+	for k, value := range map[string][]byte{path: original, commandRegistryPath(): []byte(old), filepath.Join(old, "VERSION"): []byte("0.6.0"), filepath.Join(target, "VERSION"): []byte("0.7.0")} {
 		if err := WriteAtomic(k, value, 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -210,7 +210,7 @@ func TestLegacyBundleConfigHandoffWaitsForOldHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ = os.ReadFile(path)
-	for _, want := range []string{"# keep", "interval_days: 7", "notify: false", "network: inherit"} {
+	for _, want := range []string{"# keep", "interval_days: 7", "notify: false", "network: inherit", "alert_after_windows: 3"} {
 		if !bytes.Contains(b, []byte(want)) {
 			t.Fatalf("missing %s", want)
 		}

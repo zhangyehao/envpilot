@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -354,6 +355,7 @@ func printMaintenance(c Config, path, format string, state UpdateState) error {
 		fmt.Println(tr("Register or repair: envpilot updates enable", "登记或修复：envpilot updates enable"))
 	}
 	fmt.Printf("%s: %s / %s\n", tr("Last check / next check", "上次检查 / 下次检查"), updateTime(state.LastAttempt), updateTime(state.NextCheck))
+	fmt.Printf("%s: %d | %s: %t | envpilot updates notices\n", tr("Failed windows before alert", "连续失败告警窗口数"), c.Updates.AlertAfterWindows, tr("Interactive notices", "交互提醒"), c.Updates.Notify)
 	for _, source := range report.Network {
 		fmt.Printf("%s %s: %s (%s) %s", tr("Scheduled network", "定时任务联网"), source.Source, source.Status, source.Route, updateTime(source.Checked))
 		if !source.RetryAt.IsZero() {
@@ -374,6 +376,7 @@ func printMaintenance(c Config, path, format string, state UpdateState) error {
 		}
 		if IsChinese(c.Language) {
 			labels := map[string]string{"never": "尚未执行", "current": "已是当前稳定版或更高版本", "available": "有新版本", "updated": "已更新", "failed": "失败", "not_installed": "未安装", "unmanaged_version": "非稳定版", "compatible": "保留兼容版本", "external": "外部安装", "checked": "已检查", "refreshed": "已刷新", "unchanged": "内容未变", "deferred": "切换已延后", "other_host": "在维护节点执行"}
+			labels["blocked"] = "受依赖或安全策略限制"
 			if value, ok := labels[label]; ok {
 				label = value
 			}
@@ -383,7 +386,11 @@ func printMaintenance(c Config, path, format string, state UpdateState) error {
 			versions += " → " + v.Latest
 		}
 		if v.ConsecutiveFailures > 0 {
-			fmt.Printf("  %s %s: %d | %s %s | %s %s\n", name, tr("consecutive failures", "连续失败"), v.ConsecutiveFailures, tr("source", "来源"), v.FailedSource, tr("retry", "下次重试"), updateTime(v.NextCheck))
+			alert := ""
+			if v.AlertActive {
+				alert = tr("ALERT ", "告警中 ")
+			}
+			fmt.Printf("  %s%s %s: %d/%d | %s: %d %s %s | %s %s\n", alert, name, tr("failed windows", "连续失败窗口"), v.FailedWindows, p.AlertAfterWindows, tr("attempts", "失败次数"), v.ConsecutiveFailures, v.FailureCode, v.FailedSource, tr("next check", "下次检查"), updateTime(v.NextCheck))
 		} else if !v.LastRecovery.IsZero() {
 			fmt.Printf("  %s %s: %s\n", name, tr("last recovered", "最近恢复"), updateTime(v.LastRecovery))
 		}
@@ -468,17 +475,6 @@ func UpdatesCommand(c Config, root, path, action, format string, overrides map[s
 			if beat.Outcome == "ok" || beat.Outcome == "E_UPDATE_FAILED" || beat.Outcome == "E_UPDATE_OFFLINE" {
 				beat.WorkAt, beat.WorkOutcome = beat.At, beat.Outcome
 			}
-			for _, r := range state.Results {
-				if r.LastAttempt.Before(beat.At) {
-					continue
-				}
-				if r.Status == "failed" && r.ConsecutiveFailures == 1 {
-					beat.newNotices = append(beat.newNotices, maintenanceNotice{At: r.LastAttempt, Component: r.Component, Status: r.ErrorCode})
-				}
-				if !r.LastRecovery.IsZero() && r.LastRecovery.Equal(r.LastAttempt) {
-					beat.newNotices = append(beat.newNotices, maintenanceNotice{At: r.LastAttempt, Component: r.Component, Status: "recovered"})
-				}
-			}
 			if saveErr := beat.save(path); err == nil {
 				err = saveErr
 			}
@@ -498,6 +494,8 @@ type scheduledTrigger struct {
 	Notify             *bool               `json:"notify,omitempty"`
 	LastNotice         uint64              `json:"last_notice,omitempty"`
 	Notices            []maintenanceNotice `json:"notices,omitempty"`
+	Active             map[string]bool     `json:"active,omitempty"`
+	results            []UpdateResult
 	newNotices         []maintenanceNotice
 	At                 time.Time `json:"at"`
 	Outcome            string    `json:"outcome"`
@@ -555,13 +553,17 @@ func (b scheduledTrigger) save(path string) error {
 		time.Sleep(5 * time.Millisecond)
 	}
 	defer unlockUpdateFile(lock)
-	if previous, err := os.ReadFile(file); err == nil {
+	previous, err := os.ReadFile(file)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err == nil {
 		var stored scheduledTrigger
 		if err := json.Unmarshal(previous, &stored); err != nil {
 			return fmt.Errorf("E_UPDATE_TRIGGER_STATE")
 		}
-		b.Notices, b.LastNotice = stored.Notices, stored.LastNotice
-		if b.Notify == nil || stored.At.After(b.At) {
+		b.Notices, b.LastNotice, b.Active = stored.Notices, stored.LastNotice, stored.Active
+		if b.Notify == nil || (!b.At.IsZero() && stored.At.After(b.At)) {
 			b.Notify = stored.Notify
 		}
 		if stored.WorkAt.After(b.WorkAt) {
@@ -581,7 +583,28 @@ func (b scheduledTrigger) save(path string) error {
 		b.ConfigInvalidSince, b.ConfigRecovered = time.Time{}, b.At
 		b.newNotices = append(b.newNotices, maintenanceNotice{At: b.At, Component: "config", Status: "recovered"})
 	}
-	if b.Notify != nil && *b.Notify {
+	// Project durable component state under the same lock as the sequence.
+	// Replaying after an interrupted write cannot duplicate an alert.
+	for _, r := range b.results {
+		if b.Active[r.Component] == r.AlertActive {
+			continue
+		}
+		n := maintenanceNotice{At: r.LastAttempt, Component: r.Component, Status: "recovered"}
+		if r.AlertActive {
+			if b.Active == nil {
+				b.Active = make(map[string]bool)
+			}
+			b.Active[r.Component] = true
+			n.Status, n.FailedWindows = r.FailureCode, r.FailedWindows
+		} else {
+			delete(b.Active, r.Component)
+			if !r.LastRecovery.IsZero() {
+				n.At = r.LastRecovery
+			}
+		}
+		b.newNotices = append(b.newNotices, n)
+	}
+	if len(b.newNotices) != 0 {
 		for _, n := range b.newNotices {
 			b.LastNotice++
 			n.ID = b.LastNotice
@@ -594,6 +617,9 @@ func (b scheduledTrigger) save(path string) error {
 	data, err := json.Marshal(b)
 	if err != nil {
 		return err
+	}
+	if bytes.Equal(data, previous) {
+		return nil
 	}
 	return WriteAtomic(file, data, 0600)
 }

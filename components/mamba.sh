@@ -10,6 +10,7 @@ ep_mamba_bin()
             for candidate in "$prefix/bin/mamba" "$prefix/condabin/mamba" "$prefix/Scripts/mamba.exe"; do
                 [ -x "$candidate" ] && { printf '%s' "$candidate"; return 0; }
             done
+            return 1
         fi
     fi
     if [ -z "${BASHRC_CONDA_PRIMARY_PREFIX:-}" ] && ep_command_exists mamba; then command -v mamba; return 0; fi
@@ -18,7 +19,9 @@ ep_mamba_bin()
 
 ep_mamba_version()
 {
-    ep_run_conda_clean "$1" --version 2>/dev/null || true
+    local output
+    output="$(ep_run_conda_clean "$1" --version 2>/dev/null)" || return 0
+    printf '%s' "$output"
 }
 
 ep_doctor_mamba()
@@ -38,23 +41,25 @@ ep_install_mamba()
     local -a conda_install_args
     action=installed
     if mamba_path="$(ep_mamba_bin 2>/dev/null)"; then
+        if [ "$EP_UPGRADE" = 1 ]; then
+            conda_path="$(ep_conda_bin 2>/dev/null || true)"
+            [ -n "$conda_path" ] || ep_die "Conda is required before installing mamba. Run: envpilot install conda"
+            ep_update_conda "$conda_path" mamba "$mamba_path"
+            return
+        fi
         mamba_version="$(ep_mamba_version "$mamba_path")"
-        if [ -n "$mamba_version" ] && [ "$EP_UPGRADE" != "1" ]; then
+        if [ -n "$mamba_version" ]; then
             ep_log "Mamba already available: $mamba_path"
             ep_state_mark_done mamba
             ep_report_event mamba skipped "already installed; use update mamba to refresh" "$mamba_version" "" "$mamba_path"
             return 0
         fi
         action=updated
-        if [ -n "$mamba_version" ]; then
-            ep_log "Current Mamba: $mamba_version at $mamba_path"
-        else
-            ep_warn "Mamba exists at $mamba_path but cannot run; the Miniconda/Mamba base will be repaired."
-        fi
+        ep_warn "Mamba exists at $mamba_path but cannot run; the Miniconda/Mamba base will be repaired."
     fi
 
     conda_path="$(ep_conda_bin 2>/dev/null || true)"
-    [ -n "$conda_path" ] || ep_die "Conda is required before installing mamba. Run: bash envpilot.sh install conda"
+    [ -n "$conda_path" ] || ep_die "Conda is required before installing mamba. Run: envpilot install conda"
     conda_version="$(ep_conda_version "$conda_path")"
     if ep_conda_needs_mamba_base_upgrade "$conda_path"; then
         ep_warn "Miniconda Conda $conda_version is below the tested Mamba bootstrap floor $EP_MAMBA_MIN_CONDA_VERSION."
@@ -72,7 +77,7 @@ ep_install_mamba()
     ep_log "Mamba will be installed into Conda base, not used for tmux."
     ep_log "Selected Conda: $conda_path (${conda_version:-unknown})"
     ep_log "Bootstrap channel: TUNA conda-forge only; bioconda is not needed for Mamba."
-    ep_log "Conda will resolve the newest Mamba package compatible with the current base environment."
+    ep_log "Conda will resolve a Mamba package compatible with the current base environment."
     ep_log "Conda command environment: LD_LIBRARY_PATH, PYTHONHOME, and PYTHONPATH will be isolated."
     ep_log "Inherited Conda channels are overridden only for this transaction; $HOME/.condarc is preserved."
     prompt=Install
@@ -110,7 +115,7 @@ ep_install_mamba()
     mamba_path="$(ep_mamba_bin 2>/dev/null || true)"
     if [ -z "$mamba_path" ] || ! ep_run_conda_clean "$mamba_path" --version >/dev/null 2>&1; then
         ep_report_event mamba failed "conda install/update failed with exit $install_status" "" "$HOME/.condarc" ""
-        ep_die "Mamba installation or update failed (conda exit $install_status). Review the Conda error above, then run: bash envpilot.sh update mamba"
+        ep_die "Mamba installation or update failed (conda exit $install_status). Review the Conda error above, then run: envpilot update mamba"
     fi
     if [ "$install_status" -ne 0 ]; then
         ep_warn "Conda returned exit $install_status after the transaction, but the installed mamba executable passed verification; continuing."
@@ -118,5 +123,5 @@ ep_install_mamba()
 
     version="$(ep_mamba_version "$mamba_path")"
     ep_state_mark_done mamba
-    ep_report_event mamba "$action" "resolved newest compatible Mamba into Conda base" "$version" "$HOME/.condarc" "$mamba_path"
+    ep_report_event mamba "$action" "verified Mamba in Conda base" "$version" "$HOME/.condarc" "$mamba_path"
 }
