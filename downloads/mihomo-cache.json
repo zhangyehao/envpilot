@@ -1,21 +1,21 @@
 {
   "files": {
     "country.mmdb": {
-      "sha256": "f35228dd74b70ae0ac72dcd2b86d03e0510264e20a0ec21ebb6aa32fa4f85c38",
-      "size": 7705141
+      "sha256": "fded1433834a974a398e7c8f2841246df152badbbb69264e4c14b24b98a63a66",
+      "size": 7663924
     },
     "geoip.metadb": {
-      "sha256": "502d61da2f2f3bd3a9bde0684caf3d006bbb9627e5d0e914086601fded0b231a",
-      "size": 8428327
+      "sha256": "e853db89cb8498a4d8f36b19a32fe2f680d24648dd57532358e427efb00df709",
+      "size": 8595934
     },
-    "mihomo-linux-amd64-compatible-v1.19.31.gz": {
-      "sha256": "04cf9f09671704f839ddbee2e93069dc831a4123a75281e725d1d96ab9ac1afc",
-      "size": 22821836
+    "mihomo-linux-amd64-compatible-v1.19.36.gz": {
+      "sha256": "fd5dffb1d8b3a9428fc63b42dc31c7620165cb46a76e0fe313eb1d41ef4d0f69",
+      "size": 25160087
     },
-    "mihomo-windows-amd64-compatible-v1.19.31.zip": {
-      "sha256": "93d14e9a13b49b2f2d256202d02cc8d14a7c4695edf084cae0f941986bc9c218",
-      "size": 22460803
+    "mihomo-windows-amd64-compatible-v1.19.36.zip": {
+      "sha256": "db4f54de11ebc2e8dcfeb1fe5bee722a4cdcafe66c5f79fc652a55ad98911609",
+      "size": 24858510
     }
   },
-  "tag": "v1.19.31"
+  "tag": "v1.19.36"
 }
