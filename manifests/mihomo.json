@@ -57,59 +57,59 @@
     "runtime_model": "persistent-home-node-local-tmp"
   },
   "latest": {
-    "version": "v1.19.31",
-    "name": "v1.19.31",
-    "published_at": "2026-09-14T13:34:02Z",
-    "html_url": "https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.31",
-    "checked_at": "2026-09-15T11:19:51Z",
+    "version": "v1.19.36",
+    "name": "v1.19.36",
+    "published_at": "2026-12-24T13:46:01Z",
+    "html_url": "https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36",
+    "checked_at": "2026-12-26T10:44:27Z",
     "assets": {
       "linux-amd64": {
-        "name": "mihomo-linux-amd64-compatible-v1.19.31.gz",
-        "url": "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.31/mihomo-linux-amd64-compatible-v1.19.31.gz",
-        "size": 22821836,
-        "digest": "sha256:04cf9f09671704f839ddbee2e93069dc831a4123a75281e725d1d96ab9ac1afc",
+        "name": "mihomo-linux-amd64-compatible-v1.19.36.gz",
+        "url": "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/mihomo-linux-amd64-compatible-v1.19.36.gz",
+        "size": 25160087,
+        "digest": "sha256:fd5dffb1d8b3a9428fc63b42dc31c7620165cb46a76e0fe313eb1d41ef4d0f69",
         "content_type": "application/gzip",
-        "updated_at": "2026-09-14T13:34:00Z"
+        "updated_at": "2026-12-24T13:44:59Z"
       },
       "linux-arm64": {
-        "name": "mihomo-linux-arm64-v1.19.31.gz",
-        "url": "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.31/mihomo-linux-arm64-v1.19.31.gz",
-        "size": 20757911,
-        "digest": "sha256:9e0f11afbf38426b8bd88fdc594678f8161c57eccb4e1b77acb12b493904f1d4",
+        "name": "mihomo-linux-arm64-v1.19.36.gz",
+        "url": "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/mihomo-linux-arm64-v1.19.36.gz",
+        "size": 22864950,
+        "digest": "sha256:8ded8c0519e8c10cecdc0e41f1317e798c47947f7337c91a562600ab3ce60925",
         "content_type": "application/gzip",
-        "updated_at": "2026-09-14T13:33:59Z"
+        "updated_at": "2026-12-24T13:45:00Z"
       },
       "darwin-amd64": {
-        "name": "mihomo-darwin-amd64-compatible-v1.19.31.gz",
-        "url": "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.31/mihomo-darwin-amd64-compatible-v1.19.31.gz",
-        "size": 22244332,
-        "digest": "sha256:fb6fca0e105b4310a21eaacd3a8d3853d3d8b87fa4c69737bea52a30a435aac7",
+        "name": "mihomo-darwin-amd64-compatible-v1.19.36.gz",
+        "url": "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/mihomo-darwin-amd64-compatible-v1.19.36.gz",
+        "size": 24635401,
+        "digest": "sha256:36cd7990fe964a73fc17d0cfa7faf95e29e2d4cdfbd7c810bdb395f3e34c3f63",
         "content_type": "application/gzip",
-        "updated_at": "2026-09-14T13:34:00Z"
+        "updated_at": "2026-12-24T13:44:31Z"
       },
       "darwin-arm64": {
-        "name": "mihomo-darwin-arm64-go120-v1.19.31.gz",
-        "url": "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.31/mihomo-darwin-arm64-go120-v1.19.31.gz",
-        "size": 24814510,
-        "digest": "sha256:451ebd7b41e0ab0fd0c66658469f6f9a947ac8b6ced3693a71df3f32891a208b",
+        "name": "mihomo-darwin-arm64-go120-v1.19.36.gz",
+        "url": "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/mihomo-darwin-arm64-go120-v1.19.36.gz",
+        "size": 27287634,
+        "digest": "sha256:2819db330e650b81aef4d16dfc35fb3e5217b5715c62ad431814582773322ec3",
         "content_type": "application/gzip",
-        "updated_at": "2026-09-14T13:34:00Z"
+        "updated_at": "2026-12-24T13:44:33Z"
       },
       "windows-amd64": {
-        "name": "mihomo-windows-amd64-compatible-v1.19.31.zip",
-        "url": "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.31/mihomo-windows-amd64-compatible-v1.19.31.zip",
-        "size": 22460803,
-        "digest": "sha256:93d14e9a13b49b2f2d256202d02cc8d14a7c4695edf084cae0f941986bc9c218",
+        "name": "mihomo-windows-amd64-compatible-v1.19.36.zip",
+        "url": "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/mihomo-windows-amd64-compatible-v1.19.36.zip",
+        "size": 24858510,
+        "digest": "sha256:db4f54de11ebc2e8dcfeb1fe5bee722a4cdcafe66c5f79fc652a55ad98911609",
         "content_type": "application/zip",
-        "updated_at": "2026-09-14T13:34:00Z"
+        "updated_at": "2026-12-24T13:45:30Z"
       },
       "windows-arm64": {
-        "name": "mihomo-windows-arm64-v1.19.31.zip",
-        "url": "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.31/mihomo-windows-arm64-v1.19.31.zip",
-        "size": 20136226,
-        "digest": "sha256:68659624a38ae1dbc4e1b92f45d4dc75da0eaedd4d732b0a6f01a308da945792",
+        "name": "mihomo-windows-arm64-v1.19.36.zip",
+        "url": "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/mihomo-windows-arm64-v1.19.36.zip",
+        "size": 22271766,
+        "digest": "sha256:814bfafc43d5d5ddc51b7cf9d8c97f8a083a84b8ba9aab1a002d6ca4a69a96ed",
         "content_type": "application/zip",
-        "updated_at": "2026-09-14T13:33:59Z"
+        "updated_at": "2026-12-24T13:45:56Z"
       }
     }
   }
