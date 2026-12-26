@@ -35,43 +35,43 @@
     "command": "gh auth login -h github.com --git-protocol ssh"
   },
   "latest": {
-    "version": "v2.101.0",
-    "name": "GitHub CLI 2.101.0",
-    "published_at": "2026-09-15T14:24:34Z",
-    "html_url": "https://github.com/cli/cli/releases/tag/v2.101.0",
-    "checked_at": "2026-09-28T09:46:20Z",
+    "version": "v2.108.0",
+    "name": "GitHub CLI 2.108.0",
+    "published_at": "2026-12-16T21:45:37Z",
+    "html_url": "https://github.com/cli/cli/releases/tag/v2.108.0",
+    "checked_at": "2026-12-26T10:44:27Z",
     "assets": {
       "linux-amd64": {
-        "name": "gh_2.101.0_linux_amd64.tar.gz",
-        "url": "https://github.com/cli/cli/releases/download/v2.101.0/gh_2.101.0_linux_amd64.tar.gz",
-        "size": 15282175,
-        "digest": "sha256:9bca2d1c16825f109907a23307628a2f0698fbf99662b73a5cf0b020293072b8",
+        "name": "gh_2.108.0_linux_amd64.tar.gz",
+        "url": "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_amd64.tar.gz",
+        "size": 15257291,
+        "digest": "sha256:09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e",
         "content_type": "application/x-gtar",
-        "updated_at": "2026-09-15T14:24:15Z"
+        "updated_at": "2026-12-16T21:45:31Z"
       },
       "linux-arm64": {
-        "name": "gh_2.101.0_linux_arm64.tar.gz",
-        "url": "https://github.com/cli/cli/releases/download/v2.101.0/gh_2.101.0_linux_arm64.tar.gz",
-        "size": 13885041,
-        "digest": "sha256:b57e8063f18862647c9d22727c32e9da1b963f8bf9db648fe123a6975695640f",
+        "name": "gh_2.108.0_linux_arm64.tar.gz",
+        "url": "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_arm64.tar.gz",
+        "size": 13866349,
+        "digest": "sha256:46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02",
         "content_type": "application/x-gtar",
-        "updated_at": "2026-09-15T14:24:15Z"
+        "updated_at": "2026-12-16T21:45:32Z"
       },
       "darwin-amd64": {
-        "name": "gh_2.101.0_macOS_amd64.zip",
-        "url": "https://github.com/cli/cli/releases/download/v2.101.0/gh_2.101.0_macOS_amd64.zip",
-        "size": 15957303,
-        "digest": "sha256:a6fd66c88e2f07d6e4e058173db341d07dd74d58cf8f19ae668293d2bb614ca3",
+        "name": "gh_2.108.0_macOS_amd64.zip",
+        "url": "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_macOS_amd64.zip",
+        "size": 15944025,
+        "digest": "sha256:6cbee34b495083414c5d24539741b1cd0628ac96f8ee1007ca205f1a4a3f50c4",
         "content_type": "application/zip",
-        "updated_at": "2026-09-15T14:24:17Z"
+        "updated_at": "2026-12-16T21:45:33Z"
       },
       "darwin-arm64": {
-        "name": "gh_2.101.0_macOS_arm64.zip",
-        "url": "https://github.com/cli/cli/releases/download/v2.101.0/gh_2.101.0_macOS_arm64.zip",
-        "size": 14328800,
-        "digest": "sha256:e4303e39d8f07141c4bad4b99b01079f05029c59b27076e8fbc825c985ecdd8b",
+        "name": "gh_2.108.0_macOS_arm64.zip",
+        "url": "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_macOS_arm64.zip",
+        "size": 14320655,
+        "digest": "sha256:1d64e18a3b08c9c22109179b4c7e71efee59851afdcf36a67f0dbedbb77dc509",
         "content_type": "application/zip",
-        "updated_at": "2026-09-15T14:24:17Z"
+        "updated_at": "2026-12-16T21:45:34Z"
       }
     }
   }
