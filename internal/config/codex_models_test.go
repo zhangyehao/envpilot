@@ -2,14 +2,232 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
+
+func modelFixture(t *testing.T) Config {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("ENVPILOT_CONFIG_DIR", dir)
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("OPENAI_BASE_URL", "")
+	t.Setenv("EP_GATEWAY_KEY", "")
+	c := Defaults()
+	c.Codex.Home = dir
+	c.Secrets.File = filepath.Join(dir, "api.env")
+	c.SourcePath = filepath.Join(dir, "config.yaml")
+	return c
+}
+
+func writeModelFixture(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestModelOpenAIAuthWithDefaultProfileAndProtectedKeys(t *testing.T) {
+	c := modelFixture(t)
+	observed := make(chan string, 10)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		observed <- r.Header.Get("Authorization")
+		fmt.Fprint(w, `{"data":[{"id":"from-provider"}]}`)
+	}))
+	defer srv.Close()
+	c.Codex.BaseURL = srv.URL + "/v1"
+	writeModelFixture(t, filepath.Join(c.Codex.Home, "config.toml"), fmt.Sprintf(`profile = "work"
+model_provider = "other"
+[profiles.work]
+model_provider = "selected"
+[model_providers.other]
+base_url = "https://other.invalid/v1"
+[model_providers.selected]
+base_url = %q
+requires_openai_auth = true
+`, srv.URL+"/v1"))
+	sel, p, status := readProvider(c)
+	if status != "" || sel.Name != "selected" || p.Base != srv.URL+"/v1" || !p.RequiresOpenAIAuth {
+		t.Fatal(status, sel.Name)
+	}
+	check := func(expected string) {
+		t.Helper()
+		if got := providerModels(c, p); got.Status != "ok" || <-observed != "Bearer "+expected {
+			t.Fatalf("unexpected credential or lookup status: %s", got.Status)
+		}
+	}
+	writeModelFixture(t, filepath.Join(c.Codex.Home, "auth.json"), "\xef\xbb\xbf"+`{"auth_mode":"apikey","OPENAI_API_KEY":"auth-fixture"}`)
+	check("auth-fixture")
+	writeModelFixture(t, c.Secrets.File, "export OPENAI_API_KEY='file-fixture'\nEP_GATEWAY_KEY=provider-fixture\n")
+	check("file-fixture")
+	t.Setenv("OPENAI_API_KEY", "process-fixture")
+	check("process-fixture")
+	c.Codex.APIKey = Reference{Env: "EP_GATEWAY_KEY"}
+	check("provider-fixture")
+	c.Codex.APIKey = Reference{File: filepath.Join(c.Codex.Home, "selected-key")}
+	writeModelFixture(t, c.Codex.APIKey.File, "key-reference-fixture\n")
+	check("key-reference-fixture")
+	p.Key = "EP_GATEWAY_KEY"
+	check("provider-fixture")
+}
+
+func TestModelAuthRequiresExplicitEndpointAndProviderOptIn(t *testing.T) {
+	c := modelFixture(t)
+	writeModelFixture(t, filepath.Join(c.Codex.Home, "auth.json"), `{"OPENAI_API_KEY":"fixture-api"}`)
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.Header.Get("Authorization") != "Bearer fixture-api" {
+			t.Error("missing API key")
+		}
+		fmt.Fprint(w, `{"data":[{"id":"test"}]}`)
+	}))
+	defer server.Close()
+	endpoint := server.URL + "/v1"
+	for _, tc := range []struct {
+		base           string
+		optIn          bool
+		explicit, want string
+	}{
+		{"", true, "", ""}, {endpoint + "/other", true, "", ""}, {endpoint, false, "", ""},
+		{endpoint, true, "OTHER_KEY", "OTHER_KEY"}, {endpoint, true, "", "OPENAI_API_KEY"},
+	} {
+		c.Codex.BaseURL = tc.base
+		data := fmt.Sprintf("model_provider='custom'\n[model_providers.custom]\nbase_url=%q\nrequires_openai_auth=%t\nenv_key=%q\n", endpoint, tc.optIn, tc.explicit)
+		writeModelFixture(t, filepath.Join(c.Codex.Home, "config.toml"), data)
+		_, p, status := readProvider(c)
+		if status != "" || p.Key != tc.want {
+			t.Fatalf("provider selection %q, %q", p.Key, status)
+		}
+		if tc.optIn && tc.want == "" && providerModels(c, p).Status != "provider_auth_endpoint_mismatch" {
+			t.Fatal("unverified endpoint not rejected")
+		}
+		if tc.want == "OPENAI_API_KEY" && providerModels(c, p).Status != "ok" {
+			t.Fatal("could not use the dedicated API key")
+		}
+	}
+	if requests != 1 {
+		t.Fatalf("unexpected requests: %d", requests)
+	}
+}
+
+func TestModelAuthRejectsImplicitAndSessionCredentials(t *testing.T) {
+	c := modelFixture(t)
+	path := filepath.Join(c.Codex.Home, "auth.json")
+	writeModelFixture(t, path, `{"auth_mode":"chatgpt","tokens":{"access_token":"session-fixture","refresh_token":"refresh-fixture"}}`)
+	_, builtin, _ := readProvider(c)
+	if got := providerModels(c, builtin); got.Status != "chatgpt_session_only" {
+		t.Fatal(got.Status)
+	}
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		if r.Header.Get("Authorization") != "" {
+			t.Error("anonymous provider received credentials")
+		}
+		fmt.Fprint(w, `{"data":[]}`)
+	}))
+	defer srv.Close()
+	p := modelProvider{Base: srv.URL, Key: "OPENAI_API_KEY", RequiresOpenAIAuth: true}
+	if got := providerModels(c, p); got.Status != "credential_unavailable" {
+		t.Fatal(got.Status)
+	}
+	writeModelFixture(t, path, `{"OPENAI_API_KEY":"unrelated-key"}`)
+	t.Setenv("OPENAI_API_KEY", "unrelated-shell-key")
+	p.Key = "EP_GATEWAY_KEY"
+	if got := providerModels(c, p); got.Status != "credential_unavailable" {
+		t.Fatal(got.Status)
+	}
+	p.Key = ""
+	p.RequiresOpenAIAuth = false
+	if got := providerModels(c, p); got.Status != "ok" || hits != 1 {
+		t.Fatal(got.Status, hits)
+	}
+	c.Codex.APIKey = Reference{File: filepath.Join(c.Codex.Home, "missing-key")}
+	p.RequiresOpenAIAuth = true
+	p.Key = "OPENAI_API_KEY"
+	if got := providerModels(c, p); got.Status != "credential_unavailable" || hits != 1 {
+		t.Fatal(got.Status, hits)
+	}
+	if runtime.GOOS != "windows" {
+		t.Setenv("OPENAI_API_KEY", "")
+		c.Codex.APIKey = Reference{}
+		if err := os.Chmod(path, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if got := providerModels(c, p); got.Status != "credential_unreadable" || hits != 1 {
+			t.Fatal(got.Status, hits)
+		}
+	}
+}
+
+func TestScheduledModelFailureIsSpecificAndRecoverable(t *testing.T) {
+	c := modelFixture(t)
+	writeModelFixture(t, c.Secrets.File, "OPENAI_API_KEY=private-key\n")
+	responses := []int{200, 401, 429, 200}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer private-key" {
+			t.Error("expected the key from the protected file")
+		}
+		status := responses[0]
+		responses = responses[1:]
+		if status != 200 {
+			w.Header().Set("Retry-After", "7200")
+			http.Error(w, "private-message", status)
+			return
+		}
+		fmt.Fprint(w, `{"data":[{"id":"model-one"}]}`)
+	}))
+	defer srv.Close()
+	c.Codex.BaseURL = srv.URL
+	writeModelFixture(t, filepath.Join(c.Codex.Home, "config.toml"), fmt.Sprintf("model_provider='gateway'\n[model_providers.gateway]\nbase_url=%q\nrequires_openai_auth=true\n", srv.URL))
+	refresh := func() error {
+		return CodexModelsCommand(c, filepath.Join(c.Codex.Home, "unavailable-cli"), []string{"refresh"}, "json")
+	}
+	if err := refresh(); err != nil {
+		t.Fatal(err)
+	}
+	old, err := loadModelState(modelCachePath(c))
+	if err != nil || old.Provider.LastSuccess == "" {
+		t.Fatal(err, old.Provider)
+	}
+	for _, expected := range []string{"E_CODEX_MODELS_HTTP_401", "E_CODEX_MODELS_HTTP_429"} {
+		start := time.Now()
+		if err := refresh(); !errors.Is(err, ErrModelRefresh) {
+			t.Fatal(err)
+		}
+		code, retry := modelRefreshFailure(c, start)
+		if code != expected || (strings.HasSuffix(code, "429") && retry.Before(start.Add(119*time.Minute))) {
+			t.Fatal(code, retry)
+		}
+		state, err := loadModelState(modelCachePath(c))
+		if err != nil || state.Provider.LastSuccess != old.Provider.LastSuccess || len(state.Provider.Models) != 1 || state.Provider.Models[0].ID != "model-one" {
+			t.Fatal(err, state.Provider)
+		}
+		b, err := os.ReadFile(modelCachePath(c))
+		if err != nil || strings.Contains(string(b), "private-") || strings.Contains(string(b), srv.URL) {
+			t.Error("sensitive state persisted")
+		}
+		if code, _ := modelRefreshFailure(c, start.Add(time.Hour)); code != "E_UPDATE_REFRESH" {
+			t.Fatal("stale failure leaked into a different attempt", code)
+		}
+	}
+	if err := refresh(); err != nil {
+		t.Fatal(err)
+	}
+	state, err := loadModelState(modelCachePath(c))
+	if err != nil || state.failureCode() != "" || state.Provider.RetryAt != "" || state.Provider.Status != "ok" {
+		t.Fatal(err, state.Provider)
+	}
+}
 
 func TestProviderCompletesAdvertisedPagination(t *testing.T) {
 	for _, tc := range []struct{ field, parameter string }{{"last_id", "after"}, {"next_cursor", "cursor"}} {

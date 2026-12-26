@@ -184,9 +184,17 @@ mihomo_port_reachable()
     return 1
 }
 
+mihomo_runtime_pattern()
+{
+    # The generated paths contain only alphanumerics, slash, dot, _ and -.
+    # Match the command and its -d argument, never an editor, log viewer or
+    # another node's daemon whose command merely contains this path.
+    printf '^(([^ ]*/)?(ba)?sh )?%s -d %s$' "${MIHOMO_RUNTIME_BIN//./[.]}" "${MIHOMO_RUNTIME_DIR//./[.]}"
+}
+
 mihomo_runtime_running()
 {
-    pgrep -u "${USER:-$(id -un)}" -f "$MIHOMO_RUNTIME_BIN" >/dev/null 2>&1
+    pgrep -u "$(id -u)" -f "$(mihomo_runtime_pattern)" >/dev/null 2>&1
 }
 
 mihomo_api_healthy()

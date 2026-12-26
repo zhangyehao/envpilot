@@ -57,7 +57,7 @@ Controller commands verify that the API listener belongs to the current user's m
 
 ### Put frequently used groups first
 
-Since 0.4.7, run `envpilot config edit` and merge `group_order` into the existing `mihomo` section:
+Run `envpilot config edit` and merge `group_order` into the existing `mihomo` section:
 
 ```yaml
 mihomo:
@@ -70,9 +70,19 @@ This changes group display order only, preserving node order within groups, curr
 
 ## Install, update and service commands
 
+| Goal | Command |
+| --- | --- |
+| Install for the first time | `envpilot install mihomo` |
+| Update the managed engine and preserve the subscription | `envpilot update mihomo --mode online` |
+| Refresh the full subscription and rules only | `envpilot mihomo update-subscription` |
+| Install from the matching bundled cache | `envpilot install mihomo --mode offline` |
+| Use a separately verified Linux/macOS archive | `envpilot update mihomo --mode offline --asset-path "$HOME/mihomo.gz"` |
+
+Initial installation prefers a matching bundled asset. An online update queries the current upstream stable release directly. Before stopping the proxy, EnvPilot downloads the candidate, checks the SHA-256 from the release or cache manifest, runs its version probe and validates the existing configuration with it. Verify your own `--asset-path` file and checksum separately. Offline installation does not download a subscription; use `--file` as described below.
+
+A running managed proxy briefly restarts; a stopped one stays stopped. On Linux with a shared home, run `envpilot update mihomo` on a node that still runs an old engine. If the shared binary is already current, only the stale local copy is refreshed. Other nodes' processes keep running.
+
 ```bash
-envpilot install mihomo
-envpilot update mihomo
 envpilot mihomo start
 envpilot mihomo restart
 envpilot mihomo status
@@ -84,7 +94,14 @@ Persistent configuration, the protected subscription URL and GeoIP data live und
 
 The default proxy/API ports are 42290 and 60290. They must differ. Existing chosen ports are preserved; an unconfigured fresh installation can scan for available ports. `ports PROXY_PORT API_PORT` saves both; the older `port PROXY_PORT` form preserves the existing API port. Only local top-level listener settings are rewritten, never the subscription nodes' remote addresses, ports or credentials.
 
-Status checks the process, listening ports, API, proxy egress and recent upstream logs. `stop` targets the current user's managed instance on this host. Stopping a process cannot clear proxy variables in its parent shell.
+Status checks the process, listening ports, API and proxy egress. Unix status shows the path to the private log instead of printing upstream messages that may contain credentials. `stop` targets the current user's managed instance on this host. Stopping a process cannot clear proxy variables in its parent shell.
+
+### Troubleshooting an engine update
+
+1. Run `envpilot mihomo status` and `envpilot updates history --component mihomo`. On Unix the installation report retains the filename `~/.config/envpilot/mihomo-takeover-report.json`.
+2. `E_MIHOMO_UNMANAGED` means the managed installation is missing or a first installation detected a separate proxy. Stop that proxy with its original manager, back up its configuration and run `envpilot install mihomo`. Even `--yes` does not authorize taking over an external process.
+3. `E_MIHOMO_VERSION` means the installed version could not be verified. `E_MIHOMO_ASSET` means the candidate failed verification; `E_MIHOMO_DOWNGRADE` means the candidate is older. Check the architecture, execution permissions on `/tmp` and the archive before retrying. These failures leave the existing proxy running.
+4. `E_MIHOMO_UPDATE` reports a failed update and rollback. On Unix a previously running instance is restored from this node's actual engine and configuration, then checked through the controller. If `E_MIHOMO_ROLLBACK` appears, recovery could not be verified. Preserve the indicated recovery directories and logs, check ports, storage and permissions, then verify with `envpilot mihomo status`. Keep files containing subscription credentials private.
 
 ## Configure and refresh a subscription
 
@@ -152,6 +169,18 @@ envpilot mihomo select
 ### Full subscriptions versus providers
 
 `envpilot update mihomo` updates the program; `envpilot mihomo update-subscription` refreshes its full configuration. Component scheduling does not implicitly refresh subscriptions. A `proxy-providers` entry with its own `interval` is refreshed by Mihomo itself; this is separate from replacing the full `config.yaml`.
+
+To refresh the full subscription every three days during Mihomo's maintenance window, merge these fields into the existing `updates` section. This opt-in is independent of program `auto_apply`. Configure a protected subscription reference accessible to the scheduler first.
+
+```yaml
+updates:
+  enabled: true
+  subscription:
+    enabled: true
+    interval_days: 3
+```
+
+Run `envpilot config validate`. Use `envpilot updates enable` to register or repair the scheduler. A registered task reads changes at its next wake-up if the path stays the same. Check `envpilot doctor`, `envpilot updates status` and `envpilot updates history --component subscription` for triggers and results. A matching configuration records `unchanged`; a successful refresh records `refreshed`.
 
 ## Shell proxy settings and cached assets
 

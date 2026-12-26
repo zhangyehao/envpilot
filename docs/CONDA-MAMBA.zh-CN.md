@@ -12,7 +12,41 @@ envpilot update mamba
 
 默认选择官方 Miniconda，不使用 Miniforge。Linux 会根据架构、libc 和 glibc 版本选择仍可运行的官方安装器；CentOS 7 等 glibc 2.17 主机使用官方归档的 Miniconda 24.11.1，而不是要求 glibc 2.28 的最新版安装器。
 
-Windows 原生入口安装 Conda，但 mamba 目前应在已初始化的 WSL、Git Bash 或其他 Unix-like Conda 环境中执行；PowerShell 入口会明确提示这一点。
+Windows 原生入口支持安装 Conda 以及更新同一个 base 中已有的 Conda 和 Mamba。首次安装 Mamba 时，在已初始化的 Conda 终端中执行 `conda install -n base mamba`。
+
+## 如何判断更新是否成功
+
+`envpilot updates check` 比较上游稳定版，`envpilot update conda` 和 `envpilot update mamba` 通过本机选中的 Conda 求解。上游发布了新版，并不表示所用频道已提供适合本机架构、Python 和依赖的包。
+
+从 0.7.0 起，更新会要求目标版本**严格高于当前版本**。若当前 base 中已有另一个管理器，则同一次求解要求它不降级。旧 Mamba 和 `conda-libmamba-solver` 有时需要一起升级；手动操作时请检查完整的 base 变更列表。自动操作仅在另一个管理器也已纳入自动安装、到期且处于安装窗口时允许联动升级。成功联动会分别记录两项历史。
+
+已安装的 `jsonpatch`、`jsonpointer`、求解器和遥测插件会带上版本下限，保留用户设置的 pin。预演中若出现包移除、版本降级或 Python 主次版本切换，EnvPilot 会停止并留待人工检查。确认后还会按选定版本和构建号重新预演；执行成功后核对两条命令的真实版本以及 Conda 插件状态。不会运行 `conda update --all`，也不对项目环境执行更新。
+
+| 结果或错误码 | 含义与下一步 |
+| --- | --- |
+| `updated` | 已核对真实升级。可用 `envpilot updates history --days 30` 检查前后版本。 |
+| `blocked`：`E_CONDA_NO_CANDIDATE`、`E_CONDA_CONSTRAINTS`、`E_CONDA_BASE_CHANGE` | 频道无合适候选、依赖或 pin 冲突、计划存在危险变更。不计入连续失败。检查频道、`conda-meta/pinned` 和预演列表；不代表已安装最高兼容版。 |
+| `failed`：`E_CONDA_PLAN`、`E_CONDA_SOLVE_TIMEOUT` | 求解失败、预演结果改变或单次预演超过 5 分钟。检查网络和镜像，再用下方命令复现。 |
+| `failed`：`E_CONDA_APPLY`、`E_CONDA_VERIFY` | 执行失败，或实际版本与预演不符。即使旧版仍可运行也不算成功。检查 base 事务记录，避免反复安装。 |
+| `failed`：`E_CONDA_PLUGIN` | `conda info --json` 等命令报告插件加载异常，或求解器实际版本和 base 包记录不符。先检查 stderr、`solver.user_agent` 和 `conda list`，不要直接删除 `dist-info`、插件或环境。 |
+
+在 **EnvPilot 选中的 base** 中执行以下诊断。示例假定当前 `conda 25.5.1`、`mamba 1.5.12`，请用本机版本替换；只有一个管理器时去掉另一个参数。`--dry-run` 只预演。分享诊断结果前请隐藏频道 URL 中的令牌等信息。
+
+~~~bash
+envpilot updates status
+envpilot updates history --days 30
+conda info --base
+conda --version
+mamba --version
+conda info --json
+conda list -n base --revisions
+conda list -n base '^(conda|mamba|conda-libmamba-solver|libmambapy)$'
+conda config --show pinned_packages
+conda install -n base 'conda>25.5.1' 'mamba>=1.5.12' --dry-run
+conda install -n base 'mamba>1.5.12' 'conda>=25.5.1' --dry-run
+~~~
+
+EnvPilot 的文件快照不能回退包管理器事务。需要恢复时，先根据历史选择 base 修订号，并用 `conda install -n base --revision 修订号 --dry-run` 核对影响。
 
 ## .condarc 管理
 
@@ -22,7 +56,7 @@ envpilot 的唯一受控模板是仓库内：
 templates/condarc
 ~~~
 
-主配置中的 `conda.condarc_policy: preserve` 为默认值。已有 `~/.condarc` 时继续使用；缺少文件时使用仓库模板。需要让 envpilot 按模板管理频道时，改为 `template`。在线更新 Conda 前将列出拟增删或修改的配置键，以及求解器预计在 base 环境安装、更换或移除的软件包。确认后才备份和替换需要修改的文件。若预演失败，可运行 `conda update -n base conda --dry-run` 查看 Conda 原始诊断。
+主配置中的 `conda.condarc_policy: preserve` 为默认值。已有 `~/.condarc` 时继续使用；缺少文件时使用仓库模板。需要让 envpilot 按模板管理频道时，改为 `template`。在线更新 Conda 前将列出拟增删或修改的配置键，以及求解器预计在 base 环境安装、更换或移除的软件包。确认并成功升级后才备份和替换需要修改的文件。
 
 当前模板只保留：
 
@@ -35,7 +69,7 @@ channel_priority: strict
 auto_activate_base: false
 ~~~
 
-doctor 会报告 ~/.condarc 是否存在以及是否与模板一致。Mamba 使用本次事务的频道参数。
+Mamba 的首次安装和日常更新使用不同的频道策略：首次安装使用下方专用参数，已有版本更新遵循本机频道配置。
 
 检查实际来源：
 
@@ -44,9 +78,9 @@ conda config --show-sources
 conda config --show channels default_channels channel_priority auto_activate_base
 ~~~
 
-定时检查给 Conda/Mamba 最多 60 秒启动时间，探测与更新均清理已有 Python、动态库、频道和求解器环境覆盖，并选择用户的 `.condarc`。`E_UPDATE_PROBE_TIMEOUT` 表示超时，`E_UPDATE_PROBE_COMMAND` 表示命令执行失败，`E_UPDATE_PROBE_FORMAT` 表示成功运行但无法识别版本。
+定时检查给 Conda/Mamba 每条探测命令最多 120 秒，适应共享盘较慢的冷启动。探测与更新均清理已有 Python、动态库、频道和求解器环境覆盖。`E_UPDATE_PROBE_TIMEOUT` 表示超时，`E_UPDATE_PROBE_COMMAND` 表示命令执行失败，`E_UPDATE_PROBE_FORMAT` 表示成功运行但无法识别版本。
 
-## Mamba 的 solver 和配置行为
+## Mamba 首次安装的 solver 和配置行为
 
 Mamba 安装会把镜像和 solver 作为本次 Conda 事务的命令行参数传入，不依赖重写 `~/.condarc`：
 
@@ -116,7 +150,18 @@ conda search --override-channels \
 
 ## 双安装策略
 
-如果 Anaconda 和 Miniconda 同时存在，envpilot 的交互式 profile 默认优先 Miniconda，同时发现标准 Anaconda 环境目录：
+如果 Anaconda 和 Miniconda 同时存在，建议在 `~/.config/envpilot/config.yaml` 中明确指定目标目录，防止交互终端与定时任务选择不同的 base。`conda.prefix` 指向安装根目录，不是项目的 `envs/名称`。只会更新选中 base 的 Mamba，不会借用另一套安装。示例：
+
+~~~yaml
+conda:
+  distribution: miniconda
+  prefix: /work/home/your-user/miniconda3
+  condarc_policy: preserve
+shell:
+  conda: true
+~~~
+
+旧版交互式 profile 默认优先 Miniconda，同时发现标准 Anaconda 环境目录：
 
 ~~~text
 $HOME/software/miniconda3/envs
@@ -137,12 +182,6 @@ conda activate tools
 
 如果只有 Anaconda，默认 install conda 仍会按需并存安装 Miniconda，不会因为检测到了任意 conda 就错误跳过。只有同发行版已存在时才会跳过。
 
-非标准 Miniconda 路径可以在 ~/.config/envpilot/shell.local 设置绝对路径：
-
-~~~bash
-BASHRC_CONDA_PRIMARY_PREFIX="/work/home/your-user/miniconda3"
-~~~
-
 ## Shell 初始化和 base
 
 ~~~bash
@@ -150,11 +189,4 @@ envpilot apply-shell
 source ~/.bashrc
 ~~~
 
-envpilot 不向 .bashrc 追加 Conda 自己的 conda init 大代码块，而是在受管模板中只对交互式真实 TTY 加载已选中的 conda.sh。templates/condarc 的 auto_activate_base: false 使新终端可以使用 conda 和 conda activate，但不会自动进入 base。
-
-如需关闭交互式 Conda shell 集成：
-
-~~~bash
-printf '%s\n' 'BASHRC_INIT_CONDA=0' >> ~/.config/envpilot/shell.local
-source ~/.bashrc
-~~~
+新安装默认关闭 Shell 集成。设置 `shell.conda: true` 并执行上面的命令后，交互式终端会加载选定的 `conda.sh`。仓库模板的 `auto_activate_base: false` 允许使用 `conda activate`，不会自动进入 base。已有 `.condarc` 仍按自身设置生效。关闭时改为 `shell.conda: false`，重新执行 `envpilot apply-shell` 并新开终端。

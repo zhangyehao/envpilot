@@ -8,16 +8,53 @@ import (
 	"encoding/hex"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestReleaseDownloadRetryAndLimits(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		switch r.URL.Path {
+		case "/recover":
+			switch n {
+			case 1:
+				w.Header().Set("Content-Length", "12")
+				_, _ = io.WriteString(w, "truncated")
+			case 2:
+				w.Header().Set("Retry-After", "0")
+				w.WriteHeader(503)
+			default:
+				_, _ = io.WriteString(w, "checksum")
+			}
+		case "/limited":
+			w.Header().Set("Retry-After", "3600")
+			w.WriteHeader(429)
+		case "/overflow":
+			_, _ = io.WriteString(w, "too many bytes")
+		}
+	}))
+	defer server.Close()
+	if b, err := downloadBytes(server.URL+"/recover", 12); err != nil || string(b) != "checksum" || calls.Load() != 3 {
+		t.Fatalf("download: %q, %v, requests=%d", b, err, calls.Load())
+	}
+	for _, path := range []string{"/limited", "/overflow"} {
+		calls.Store(0)
+		if b, err := downloadBytes(server.URL+path, 12); err == nil || b != nil || calls.Load() != 1 {
+			t.Fatalf("%s: %q, %v, requests=%d", path, b, err, calls.Load())
+		}
+	}
+}
 
 func testArchive(t *testing.T, files map[string]string) []byte {
 	t.Helper()

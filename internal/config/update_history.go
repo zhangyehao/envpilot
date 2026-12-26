@@ -32,6 +32,7 @@ type UpdateHistoryEntry struct {
 	Before             string    `json:"before,omitempty"`
 	After              string    `json:"after,omitempty"`
 	Status             string    `json:"status"`
+	ErrorCode          string    `json:"error_code,omitempty"`
 }
 
 func historyScope(c Config) string {
@@ -196,7 +197,11 @@ func finishUpdateHistory(c Config, root, id, exitCode string, selfOnly bool) err
 	}
 	entry.After = historyVersion(c, root, entry.Component)
 	entry.Finished = time.Now().UTC()
+	n, _ := strconv.Atoi(exitCode)
+	issue, knownIssue := condaIssues[CondaIssue(n)]
 	switch {
+	case knownIssue && (entry.Component == "conda" || entry.Component == "mamba"):
+		entry.Status, entry.ErrorCode = issue.status, issue.code
 	case exitCode == "75" && entry.Component == "codex":
 		entry.Status = "deferred"
 	case exitCode != "0":
@@ -274,8 +279,11 @@ func UpdateHistory(c Config, days int, component, format, hostFilter, scopeFilte
 	for _, entry := range entries {
 		status, origin := entry.Status, entry.Origin
 		if IsChinese(c.Language) {
-			status = map[string]string{"updated": "已更新", "installed": "已安装", "refreshed": "已刷新", "unchanged": "版本未变", "failed": "失败", "deferred": "切换延后", "in_progress": "进行中/未完成", "completed_version_unknown": "完成，版本未知"}[status]
+			status = map[string]string{"updated": "已更新", "installed": "已安装", "refreshed": "已刷新", "unchanged": "版本未变", "failed": "失败", "blocked": "兼容性限制", "deferred": "切换延后", "in_progress": "进行中/未完成", "completed_version_unknown": "完成，版本未知"}[status]
 			origin = map[string]string{"manual": "手动", "automatic": "自动"}[origin]
+		}
+		if entry.ErrorCode != "" {
+			status += " " + entry.ErrorCode
 		}
 		before, after := entry.Before, entry.After
 		if before == "" {

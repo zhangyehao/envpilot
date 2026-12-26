@@ -24,10 +24,12 @@ else
     read -r -a compiler <<< "$EP_GIT_REAL_CC"
 fi
 if [ -n "${EP_GIT_DEP:-}" ]; then
+    # Git's own -I. must win over colliding names such as libarchive's
+    # archive.h. Search the selected dependencies before system defaults.
     for arg do
-        case "$arg" in -c|-E|-S|-M|-MM) exec "${compiler[@]}" "-I$EP_GIT_DEP/include" "$@" ;; esac
+        case "$arg" in -c|-E|-S|-M|-MM) exec "${compiler[@]}" -isystem "$EP_GIT_DEP/include" "$@" ;; esac
     done
-    set -- "-I$EP_GIT_DEP/include" "-L$EP_GIT_LIB" -Xlinker -rpath -Xlinker "$EP_GIT_LIB" "$@"
+    set -- -isystem "$EP_GIT_DEP/include" "-L$EP_GIT_LIB" -Xlinker -rpath -Xlinker "$EP_GIT_LIB" "$@"
 fi
 exec "${compiler[@]}" "$@"
 SH
@@ -151,9 +153,14 @@ ep_git_verify_generation()
     printf 'capabilities\n\n' | "${clean[@]}" "$helper/git-remote-https" origin https://localhost/ > "$repo/caps" || return 1
     grep -qx fetch "$repo/caps" || return 1
     "${clean[@]}" "$cmd" init -q "$repo/origin" &&
-        "${clean[@]}" "$cmd" -C "$repo/origin" -c user.name=envpilot -c user.email=envpilot@localhost commit -q --allow-empty -m probe &&
+        printf '%s\n' "$version" > "$repo/origin/VERSION" &&
+        "${clean[@]}" "$cmd" -C "$repo/origin" add VERSION &&
+        "${clean[@]}" "$cmd" -C "$repo/origin" -c user.name=envpilot -c user.email=envpilot@localhost commit -q -m probe &&
         "${clean[@]}" "$cmd" clone -q --no-hardlinks "$repo/origin" "$repo/clone" &&
-        "${clean[@]}" "$cmd" -C "$repo/clone" fsck --no-dangling
+        "${clean[@]}" "$cmd" -C "$repo/clone" fsck --no-dangling &&
+        "${clean[@]}" "$cmd" -C "$repo/clone" archive --format=tar HEAD VERSION > "$repo/test.tar" &&
+        tar -xOf "$repo/test.tar" VERSION > "$repo/archived-version" &&
+        cmp "$repo/origin/VERSION" "$repo/archived-version"
 )
 
 ep_git_stage()
@@ -216,7 +223,7 @@ ep_git_stage()
         ! make -j"$jobs" "${flags[@]}" all || ! make "${flags[@]}" install; then
         ep_die "User-space Git build failed. Check compiler/development libraries, or use a system/module Git."
     fi
-    ep_git_verify_generation "$target" "$work" || ep_die "Git candidate failed version, HTTPS-helper, repository or fsck verification. Previous Git retained."
+    ep_git_verify_generation "$target" "$work" || ep_die "Git candidate failed version, HTTPS-helper, repository, fsck or archive verification. Previous Git retained."
     if ! ln -s "$target" "$probe/next" 2>/dev/null; then
         cp -Rp "$target" "$probe/next" || ep_die "Unable to prepare Git directory copy. Previous Git retained."
         cmp "$target/bin/git" "$probe/next/bin/git" || ep_die "Staged Git copy did not verify."

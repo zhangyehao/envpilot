@@ -121,6 +121,58 @@ function Assert-FixtureSelection {
     if ($result.groups[0].all -notcontains 'REJECT') { throw 'Node list is incomplete.' }
 }
 
+function Test-OnlineUpgradeRollback {
+    # Resolve the real installer, but keep transport, progress and final failure local.
+    $ast = [Management.Automation.Language.Parser]::ParseFile($entrypoint, [ref]$null, [ref]$null)
+    $functions = $ast.FindAll({
+        param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in 'Install-Mihomo','Replace-MihomoExecutable'
+    }, $true)
+    foreach ($definition in $functions) { . ([scriptblock]::Create($definition.Extent.Text)) }
+    $Script:Upgrade = $true
+    $Script:Platform = @{ Arch = 'amd64' }
+    $Mode = 'online'
+    $expectedHash = (Get-FileHash -LiteralPath $archive).Hash
+    $oldBinary = (Get-FileHash -LiteralPath $binary).Hash
+    $oldConfig = (Get-FileHash -LiteralPath $active).Hash
+    $url = 'https://example.invalid/' + (Split-Path -Leaf $archive)
+    function Invoke-EnvpilotCore {
+        switch ($args[0]) {
+            'mihomo-release' { return "$url $fixtureDigest" }
+            'history-begin' { return 'fixture' }
+            'history-finish' { return }
+            'mihomo-validate' { return }
+            default { throw "Unexpected core action: $($args[0])" }
+        }
+    }
+    function Find-CachedAsset { throw 'Online upgrade used stale cache.' }
+    function Invoke-EnvpilotDownload {
+        if ($args[0] -ne $url) { throw 'Unexpected binary source.' }
+        Copy-Item -LiteralPath $archiveFixture -Destination $args[1]
+    }
+    function Write-Info {}
+    function Stop-Envpilot { throw $args[0] }
+    function Get-MihomoProxyPort { 42290 }
+    function Get-MihomoApiPort { 60290 }
+    function Assert-MihomoPorts {}
+    function Test-MihomoPort { $false }
+    function Confirm-Step { $true }
+    function Add-ReportEvent {}
+    function Mark-StateDone {
+        if ((Get-FileHash -LiteralPath $binary).Hash -eq $oldBinary) { throw 'No executable change occurred.' }
+        throw 'E_TEST_AFTER_SWITCH'
+    }
+    $archiveFixture = $archive
+    foreach ($case in @(@(('0' * 64), 'E_MIHOMO_DIGEST'), @($expectedHash, 'E_TEST_AFTER_SWITCH'))) {
+        $fixtureDigest = $case[0]
+        try { Install-Mihomo; throw 'Expected update failure.' }
+        catch { if (-not $_.Exception.Message.Contains($case[1])) { throw } }
+        if ((Get-FileHash -LiteralPath $binary).Hash -ne $oldBinary) { throw 'Rollback lost the old binary.' }
+        if ((Get-FileHash -LiteralPath $active).Hash -ne $oldConfig) { throw 'Rollback changed the subscription.' }
+        Assert-FixtureStopped
+    }
+}
+
 try {
     foreach ($directory in @($binaryDirectory, $configDirectory, $env:ENVPILOT_CONFIG_DIR)) {
         Assert-FixturePath -Path $directory -FixtureRoot $Fixture
@@ -137,13 +189,16 @@ try {
     Assert-FixturePath -Path $binary -FixtureRoot $Fixture
     Move-Item -LiteralPath $cachedBinary -Destination $binary
 
-    # Reserve distinct random loopback ports together, then release immediately
-    # before starting the fixture. No globally configured ports are used.
+    # Reserve loopback ports below Windows' default ephemeral range: the ports
+    # are briefly released during a restart and must not become client ports.
     foreach ($unused in 1..2) {
-        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
-        $listener.Start()
-        $reservations += $listener
+        for ($attempt = 0; $attempt -lt 50; $attempt++) {
+            $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, (Get-Random -Minimum 18000 -Maximum 40000))
+            try { $listener.Start(); $reservations += $listener; break }
+            catch { $listener.Stop() }
+        }
     }
+    if ($reservations.Count -ne 2) { throw 'Could not reserve isolated test ports.' }
     $proxyPort = $reservations[0].LocalEndpoint.Port
     $apiPort = $reservations[1].LocalEndpoint.Port
     $customPrefix = (Join-Path $HOME 'other component prefix').Replace('\', '/').Replace("'", "''")
@@ -216,6 +271,30 @@ rules:
     $running = @(Get-FixtureProcesses)
     if ($running.Count -ne 1 -or $running[0].Id -eq $firstPid) { throw 'Restart did not replace the fixture process.' }
 
+    Write-Output '[TEST] executable validation precedes service stop; upgrade preserves selection and subscription'
+    $urlPath = Join-Path (Split-Path -Parent $active) 'subscription.url'
+    [IO.File]::WriteAllText($urlPath, 'https://example.invalid/never-refresh-on-upgrade', $utf8)
+    $beforeHash = (Get-FileHash -LiteralPath $active).Hash
+    $beforePid = $running[0].Id
+    $badExe = Join-Path $unpacked 'mihomo-fixture.exe'
+    $offlineZip = Join-Path $HOME 'candidate.zip'
+    Copy-Item -LiteralPath $env:ENVPILOT_CORE -Destination $badExe
+    Compress-Archive -LiteralPath $badExe -DestinationPath $offlineZip
+    $failure = Invoke-FixtureEnvpilot -Arguments @('update','mihomo','-Yes','-AssetPath',$offlineZip) -ExpectFailure
+    if ($failure -notmatch 'E_MIHOMO_BINARY') { throw "Wrong executable failure: $failure" }
+    $running = @(Get-FixtureProcesses)
+    if ($running.Count -ne 1 -or $running[0].Id -ne $beforePid) { throw 'Preflight stopped a running process.' }
+    # Make a distinct but executable offline PE fixture without requiring a second release.
+    Copy-Item -LiteralPath $binary -Destination $badExe -Force
+    [IO.File]::AppendAllText($badExe, 'fixture', $utf8)
+    Compress-Archive -LiteralPath $badExe -DestinationPath $offlineZip -Force
+    Invoke-FixtureEnvpilot -Arguments @('update','mihomo','-Yes','-AssetPath',$offlineZip) | Out-Null
+    $running = @(Get-FixtureProcesses)
+    if ($running.Count -ne 1 -or $running[0].Id -eq $beforePid) { throw 'Upgrade did not replace the managed service.' }
+    if ((Get-FileHash -LiteralPath $binary).Hash -ne (Get-FileHash -LiteralPath $badExe).Hash) { throw 'Staged binary was not activated.' }
+    if ((Get-FileHash -LiteralPath $active).Hash -ne $beforeHash) { throw 'Upgrade modified the subscription.' }
+    Assert-FixtureSelection -Expected 'REJECT'
+
     Write-Output '[TEST] native validation failure preserves active configuration and process'
     $beforeHash = (Get-FileHash -LiteralPath $active -Algorithm SHA256).Hash
     $beforePid = $running[0].Id
@@ -239,6 +318,11 @@ rules:
     $running = @(Get-FixtureProcesses)
     if ($running.Count -ne 1 -or $running[0].Id -ne $samePid) { throw 'Identical subscription restarted the process.' }
     Invoke-FixtureEnvpilot -Arguments @('mihomo', 'stop') | Out-Null
+    Assert-FixtureStopped
+    Write-Output '[TEST] online upgrade rejects wrong digest; simulated post-switch failure restores the old EXE'
+    Test-OnlineUpgradeRollback
+    Invoke-FixtureEnvpilot -Arguments @('update','mihomo','-Yes') | Out-Null
+    if ((Get-FileHash -LiteralPath $binary).Hash -eq (Get-FileHash -LiteralPath $badExe).Hash) { throw 'Cached update was ignored.' }
     Assert-FixtureStopped
     Invoke-FixtureEnvpilot -Arguments @('mihomo', 'update-subscription', '-SubscriptionFile', $source) | Out-Null
     Assert-FixtureStopped

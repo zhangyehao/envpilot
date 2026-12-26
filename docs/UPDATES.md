@@ -16,6 +16,8 @@ Active Codex work defers the switch. The scheduler retries in the installation w
 
 ```yaml
 updates:
+  notify: true
+  alert_after_windows: 3
   enabled: true
   interval_days: 3
   auto_apply: true
@@ -77,7 +79,7 @@ Maintenance gets additional executable directories from the current `shell.paths
 
 Only already-installed components listed in `updates.components` are maintained. Managed Git/Python, Mihomo, GitHub CLI and tmux, plus existing Conda/Mamba and Codex, retain their installation methods. External/system installations are marked `external` and remain with their original package manager.
 
-Git/tmux resolve upstream stable releases; managed Python selects a platform-matching stable asset. Conda/Mamba use their existing environment solver. If compatibility requires keeping the current version, the result is `compatible`, not a false upgrade. Development/prerelease builds are not automatically downgraded. Install new tools explicitly.
+Git/tmux resolve upstream stable releases; managed Python selects a platform-matching stable asset. Conda/Mamba must satisfy the channels, dependencies and pins of their own base. `unchanged` (formerly `compatible`) does not imply the highest compatible version. `blocked` identifies a solver or safety constraint requiring review; see [Conda and Mamba](CONDA-MAMBA.md). Development/prerelease builds are not automatically downgraded. Install new tools explicitly.
 
 Install/update commands share a kernel lock. Concurrent writers receive `E_UPDATE_BUSY`; crashes release the lock. Git self-update rejects edits/divergence. Package upgrades verify SHA-256. On shared homes, set updates.maintenance_host and register scheduling on that host for shared installation updates. Other nodes can register their own schedules for local Codex verification. Launchers and check state are scoped to each node.
 
@@ -112,6 +114,12 @@ envpilot updates notices
 
 The preflight checks GitHub API, npm and the selected Gitee release endpoints from the invoking process using the configured route. With `inherit`, a login shell can have different proxy settings from the scheduler. In `doctor`, look for “Scheduled network” to inspect observations actually made by the scheduler, their routes, time and results. Unused sources have no observations. Rate-limit retry times persist across wakes and forced checks. The Gitee source can resolve a published stable tag through the public latest-release redirect and fetch named attachments when the API is unavailable. SHA-256 verification still applies.
 
-An idle scheduled wake has its own outcome. “Last scheduled work”, per-component failure streaks, retry times and recovery timestamps are independent of empty wakes. Invalid YAML records `E_UPDATE_CONFIG_INVALID`. In that state `updates status --json` prints persisted diagnostics and exits unsuccessfully. Set `updates.notify: true` to retain up to 64 local failure/recovery notices. Interactive `doctor`, `updates status` and `plan` display unread notices once. Use `updates notices` to review them at any time.
+## When alerts fire
+
+`updates.alert_after_windows` defaults to `3` (1–365). Count separately by node, configuration and component. Each maintenance day begins at the component's local window start, even across midnight. Scheduled work and `updates run` count once per failed window, regardless of retries. Idle wakes and forced `updates check` failures do not count. Three failed attempts spaced three days apart are three windows, not three consecutive calendar days. Model retries respect their own interval and any later rate limit.
+
+With `notify: true`, the next interactive shell startup, `doctor`, `updates status` or `plan` displays an active alert once. Recovery clears it silently. Finding an available version after an installation failure is not a recovery. **Existing `notify: false` is preserved**; change it to `true` to opt in. `updates notices` reads the last 64 local events without acknowledging them. No email is sent. Inspect `failed_windows`, `alert_active`, `failure_code` and `last_recovery` in `updates status --json`. Pre-upgrade attempt counts are not converted into windows.
+
+An idle wake does not replace the last work result. Invalid YAML records `E_UPDATE_CONFIG_INVALID` separately without waiting for three windows. `updates status --json` prints persisted diagnostics and exits unsuccessfully. If the scheduler never wakes, inspect registration and the last trigger with `doctor`.
 
 History defaults to all records. `--scope current` filters the current node/config, while `--host HOSTNAME` selects a particular node across configurations. PowerShell accepts `-HistoryScope current -HistoryHost current`. New records include the hostname and config path. Older records matching the current scope can be associated with this host. A malformed record is reported by filename on stderr and healthy records remain available.

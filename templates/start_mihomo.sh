@@ -7,9 +7,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 mihomo_init_runtime
 
 mihomo_command_exists curl || mihomo_die "curl is required for Mihomo health checks"
+if [ "${1:-}" = --restore-config ]; then
+    source_config="${2:?missing previous node configuration}"
+    MIHOMO_SOURCE_BIN="${3:-$MIHOMO_SOURCE_BIN}"
+else
+    source_config="$MIHOMO_SOURCE_CONFIG/config.yaml"
+fi
 [ -x "$MIHOMO_SOURCE_BIN" ] || mihomo_die "mihomo executable not found: $MIHOMO_SOURCE_BIN"
-[ -s "$MIHOMO_SOURCE_CONFIG/config.yaml" ] ||
-    mihomo_die "mihomo config not found: $MIHOMO_SOURCE_CONFIG/config.yaml"
+[ -s "$source_config" ] || mihomo_die "mihomo config not found: $source_config"
 
 if ! mihomo_acquire_start_lock; then
     if mihomo_runtime_running && mihomo_api_healthy; then
@@ -23,7 +28,7 @@ if mihomo_runtime_running; then
     if mihomo_api_healthy; then
         if [ "${MIHOMO_QUIET_START:-0}" != "1" ]; then
             printf '[OK] mihomo is already running and healthy.\n'
-            pgrep -u "${USER:-$(id -un)}" -af "$MIHOMO_RUNTIME_BIN" || true
+            pgrep -u "$(id -u)" -f "$(mihomo_runtime_pattern)" || true
             printf '[OK] proxy: %s:%s\n' "$MIHOMO_PROXY_HOST" "$MIHOMO_PROXY_PORT"
             printf '[OK] API:   %s:%s\n' "$MIHOMO_PROXY_HOST" "$MIHOMO_API_PORT"
         fi
@@ -31,9 +36,9 @@ if mihomo_runtime_running; then
     fi
 
     printf '[WARN] mihomo process exists but its API health check failed.\n' >&2
-    pgrep -u "${USER:-$(id -un)}" -af "$MIHOMO_RUNTIME_BIN" >&2 || true
+    pgrep -u "$(id -u)" -f "$(mihomo_runtime_pattern)" >&2 || true
     if [ "${MIHOMO_FORCE_RESTART:-0}" != "1" ]; then
-        mihomo_die "run mihomo_stop first, or set MIHOMO_FORCE_RESTART=1"
+        mihomo_die "run envpilot mihomo stop first, or set MIHOMO_FORCE_RESTART=1"
     fi
     "$SCRIPT_DIR/stop_mihomo.sh"
 fi
@@ -50,19 +55,22 @@ case "$MIHOMO_RUNTIME_DIR" in
     *) mihomo_die "unsafe runtime directory: $MIHOMO_RUNTIME_DIR" ;;
 esac
 rm -rf -- "$MIHOMO_RUNTIME_DIR"
-mkdir -p "$MIHOMO_RUNTIME_DIR"
-chmod 700 "$MIHOMO_RUNTIME_DIR"
+mkdir -m 700 "$MIHOMO_RUNTIME_DIR"
 
+# Preserve auxiliary provider files without copying subscription references,
+# stale backups, or files that could overwrite the engine, log or PID file.
+shopt -s dotglob nullglob
+for resource in "$MIHOMO_SOURCE_CONFIG"/*; do
+    case "${resource##*/}" in
+        mihomo|mihomo.log|mihomo.pid|cache.db*|config.yaml|config.yaml.*|subscription.url*) continue ;;
+    esac
+    [ "$resource" != "$MIHOMO_SUBSCRIPTION_FILE" ] && [ "$resource" != "${ENVPILOT_SUBSCRIPTION_FILE:-}" ] || continue
+    cp -a "$resource" "$MIHOMO_RUNTIME_DIR/"
+done
+shopt -u dotglob nullglob
 cp "$MIHOMO_SOURCE_BIN" "$MIHOMO_RUNTIME_BIN"
 chmod 755 "$MIHOMO_RUNTIME_BIN"
-cp -a "$MIHOMO_SOURCE_CONFIG/." "$MIHOMO_RUNTIME_DIR/"
-if [ "${1:-}" = --restore-config ]; then
-    cp -- "${2:?missing previous node configuration}" "$MIHOMO_RUNTIME_DIR/config.yaml"
-fi
-rm -f \
-    "$MIHOMO_RUNTIME_DIR/cache.db" \
-    "$MIHOMO_RUNTIME_DIR/cache.db-shm" \
-    "$MIHOMO_RUNTIME_DIR/cache.db-wal"
+cp -- "$source_config" "$MIHOMO_RUNTIME_DIR/config.yaml"
 mihomo_apply_local_config "$MIHOMO_RUNTIME_DIR/config.yaml"
 
 nohup "$MIHOMO_RUNTIME_BIN" \
@@ -75,7 +83,7 @@ count=0
 while [ "$count" -lt "$MIHOMO_STARTUP_TIMEOUT" ]; do
     if ! kill -0 "$mihomo_pid" 2>/dev/null; then
         printf '[ERROR] mihomo exited during startup.\n' >&2
-        tail -n 50 "$MIHOMO_RUNTIME_LOG" >&2 2>/dev/null || true
+        printf '[ERROR] Log: %s\n' "$MIHOMO_RUNTIME_LOG" >&2
         exit 1
     fi
     if mihomo_api_healthy && mihomo_port_reachable "$MIHOMO_PROXY_PORT"; then
@@ -97,6 +105,5 @@ done
 
 printf '[ERROR] mihomo process exists, but API %s:%s was not ready within %ss.\n' \
     "$MIHOMO_PROXY_HOST" "$MIHOMO_API_PORT" "$MIHOMO_STARTUP_TIMEOUT" >&2
-ps -ww -p "$mihomo_pid" -o pid,ppid,stat,etime,wchan:40,%cpu,%mem,args >&2 2>/dev/null || true
-tail -n 50 "$MIHOMO_RUNTIME_LOG" >&2 2>/dev/null || true
+printf '[ERROR] Log: %s\n' "$MIHOMO_RUNTIME_LOG" >&2
 exit 1

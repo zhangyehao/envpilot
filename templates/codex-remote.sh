@@ -347,7 +347,8 @@ socket_listener_state()
     local resolved listing status=0
     resolved="$(resolve_link "$SOCKET" 2>/dev/null || printf '%s' "$SOCKET")"
     if [ -r /proc/net/unix ]; then
-        [ -z "$(socket_listener_inodes)" ] || return 1
+        listing="$(socket_listener_inodes)" || return 2
+        [ -z "$listing" ] || return 1
         return 0
     fi
     if command_exists lsof; then
@@ -416,34 +417,72 @@ pid_owns_socket()
 
 pid_is_server()
 {
-    local pid="$1" args uid state home
-    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    local pid="$1" args uid state home="" default_home="" entry prev="" server=0 listener=0 identity
+    case "$pid" in ''|0|*[!0-9]*) return 1 ;; esac
     kill -0 "$pid" 2>/dev/null || return 1
-    uid="$(ps -p "$pid" -o uid= 2>/dev/null | tr -d ' ')"
-    [ "$uid" = "$(id -u)" ] || return 1
-    state="$(ps -p "$pid" -o stat= 2>/dev/null)"
-    case "$state" in Z*|'') return 1 ;; esac
-    args="$(ps -p "$pid" -o args= 2>/dev/null || true)"
-    case "$args" in codex\ *|*/codex\ *) ;; *) return 1 ;; esac
-    case "$args" in *app-server*) ;; *) return 1 ;; esac
-    if [ -r "/proc/$pid/environ" ]; then
-        home="$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | sed -n 's/^CODEX_HOME=//p' | head -n 1)"
-        if [ -z "$home" ]; then
-            home="$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | sed -n 's/^HOME=//p' | head -n 1)/.codex"
-        fi
+    if [ -r /proc/net/unix ]; then
+        # Older procps can truncate even a single process's arguments in cron.
+        # Read the actual argv and environment records without flattening them.
+        [ -O "/proc/$pid" ] || return 1
+        {
+            IFS= read -r -d '' entry || return 1
+            [ "${entry##*/}" = codex ] || return 1
+            while IFS= read -r -d '' entry; do
+                case "$entry" in
+                    app-server) server=1 ;;
+                    --listen=unix://) listener=1 ;;
+                    unix://) if [ "$prev" = --listen ]; then listener=1; fi ;;
+                esac
+                prev="$entry"
+            done
+        } 2>/dev/null < "/proc/$pid/cmdline" || return 1
+        [ "$server" = 1 ] || return 1
+        while IFS= read -r -d '' entry; do
+            case "$entry" in
+                CODEX_HOME=*) home="${entry#CODEX_HOME=}" ;;
+                HOME=*) default_home="${entry#HOME=}/.codex" ;;
+            esac
+        done 2>/dev/null < "/proc/$pid/environ" || return 1
+        home="${home:-$default_home}"
+        case "$home" in /*) ;; *) return 1 ;; esac
         home="$(cd -P "$home" 2>/dev/null && pwd)" || return 1
         [ "$home" = "$CODEX_HOME_DIR" ] || return 1
+        pid_owns_socket "$pid" && return 0
+        # An external server must own the socket. Only a recorded, matching
+        # child can be identified before it binds or after closing its socket.
+        [ "$listener" = 1 ] && socket_listener_state || return 1
+    else
+        uid="$(ps -p "$pid" -o uid= 2>/dev/null | tr -d ' ')"
+        [ "$uid" = "$(id -u)" ] || return 1
+        state="$(ps -p "$pid" -o stat= 2>/dev/null)"
+        case "$state" in Z*|'') return 1 ;; esac
+        args="$(ps -ww -p "$pid" -o args= 2>/dev/null || true)"
+        case "$args" in codex\ *|*/codex\ *) ;; *) return 1 ;; esac
+        case "$args " in *' app-server '*) ;; *) return 1 ;; esac
+        pid_owns_socket "$pid" && return 0
     fi
-    pid_owns_socket "$pid" && return 0
+    [ "$(sed -n '1p' "$PID_FILE" 2>/dev/null)" = "$pid" ] || return 1
+    identity="$(process_identity "$pid")" || return 1
+    [ -n "$identity" ] && [ "$(cat "$PID_FILE.identity" 2>/dev/null)" = "$identity" ]
+}
+
+server_candidates()
+{
+    local file argv0 pid
     if [ -r /proc/net/unix ]; then
-        # Before a new server binds, require its exact home and default endpoint.
-        home="$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | sed -n 's/^CODEX_HOME=//p' | head -n 1)"
-        [ "$home" = "$CODEX_HOME_DIR" ] || return 1
-        case "$args " in *'--listen unix:// '*) return 0 ;; esac
-        return 1
+        # Scan only this user's argv[0] when ss is out of PATH. This works
+        # with a minimal cron PATH and does not require a wide ps display.
+        socket_ready || return 0
+        for file in /proc/[0-9]*/cmdline; do
+            [ -O "$file" ] || continue
+            IFS= read -r -d '' argv0 2>/dev/null < "$file" || continue
+            [ "${argv0##*/}" = codex ] || continue
+            pid="${file%/cmdline}"
+            printf '%s\n' "${pid##*/}"
+        done
+    else
+        ps -ww -u "$(id -u)" -o pid=,args= 2>/dev/null | awk '/codex/ && /app-server/ {print $1}'
     fi
-    [ "$(sed -n '1p' "$PID_FILE" 2>/dev/null)" = "$pid" ] &&
-        [ "$(cat "$PID_FILE.identity" 2>/dev/null)" = "$(process_identity "$pid")" ]
 }
 
 find_existing_server_pid()
@@ -454,7 +493,7 @@ find_existing_server_pid()
     if command_exists ss && [ -S "$SOCKET" ]; then
         resolved="$(resolve_link "$SOCKET" 2>/dev/null || printf '%s' "$SOCKET")"
         while IFS= read -r pid; do
-            if pid_owns_socket "$pid" && pid_is_server "$pid"; then printf '%s' "$pid"; return 0; fi
+            if pid_is_server "$pid"; then printf '%s' "$pid"; return 0; fi
         done < <(ss -xlpn 2>/dev/null | awk -v path="$resolved" '
             index($0, path) {
                 while (match($0, /pid=[0-9]+/)) {
@@ -464,9 +503,8 @@ find_existing_server_pid()
             }')
     fi
     while IFS= read -r pid; do
-        pid="$(printf '%s' "$pid" | tr -d ' ')"
         pid_is_server "$pid" && { printf '%s' "$pid"; return 0; }
-    done < <(ps -u "$(id -u)" -o pid=,args= 2>/dev/null | awk '/codex/ && /app-server/ {print $1}')
+    done < <(server_candidates)
     return 1
 }
 
@@ -516,7 +554,8 @@ runtime_matches_server()
         [ "$exe" = "$expected" ] && return 0
         case "$(basename "$exe")" in codex|codex\ \(deleted\)) return 1 ;; esac
     fi
-    [ -f "$PID_FILE.signature" ] && [ "$(cat "$PID_FILE.signature")" = "$(cat "$(signature_file)")" ] &&
+    [ "$(sed -n '1p' "$PID_FILE" 2>/dev/null)" = "$pid" ] && [ -s "$PID_FILE.identity" ] &&
+        [ -f "$PID_FILE.signature" ] && [ "$(cat "$PID_FILE.signature")" = "$(cat "$(signature_file)")" ] &&
         [ "$(cat "$PID_FILE.identity" 2>/dev/null)" = "$(process_identity "$pid")" ]
 }
 
@@ -735,18 +774,21 @@ stop_server()
 
 clean_unused_generations()
 {
-    local generation current pid executable active
+    local generation current pid executable active pids
     [ -d /proc ] || return 0
     current="$(resolve_link "$(local_current_dir)")"
     for generation in "$RUNTIME_ROOT"/releases/*; do
         if [ ! -d "$generation" ] || [ -L "$generation" ] || [ ! -f "$generation/.source.signature" ]; then continue; fi
         [ "$generation" != "$current" ] || continue
+        # Failure to enumerate processes is not evidence that a generation is idle.
+        pids="$(ps -u "$(id -u)" -o pid= 2>/dev/null)" || return 0
+        [ -n "$pids" ] || return 0
         active=0
         while IFS= read -r pid; do
             pid="$(printf '%s' "$pid" | tr -d ' ')"
             executable="$(readlink "/proc/$pid/exe" 2>/dev/null || true)"
             case "$executable" in "$generation"/*) active=1; break ;; esac
-        done < <(ps -u "$(id -u)" -o pid= 2>/dev/null)
+        done <<< "$pids"
         [ "$active" != 0 ] || rm -rf -- "$generation"
     done
 }
@@ -844,7 +886,7 @@ clean_runtime()
 
 status_report()
 {
-    local source="" version="" pid="" existing_pid="" wrapper="$HOME/.local/bin/codex"
+    local source="" version="" pid="" wrapper="$HOME/.local/bin/codex"
     source="$(source_bin 2>/dev/null || true)"
     printf 'Persistent source:\n'
     if [ -n "$source" ]; then printf '  %s\n' "$source"; else printf '  not found\n'; fi
@@ -874,9 +916,14 @@ status_report()
     pid="$(read_server_pid 2>/dev/null || true)"
     if [ -n "$pid" ]; then
         actual="$("$CORE_BIN" probe --socket "$SOCKET" --expected-home "$CODEX_HOME_DIR" --format version 2>/dev/null || true)"
-        printf 'App-server:\n  managed PID %s\n' "$pid"
+        if [ "$pid" = "$(sed -n '1p' "$PID_FILE" 2>/dev/null || true)" ] &&
+           [ "$(process_identity "$pid")" = "$(cat "$PID_FILE.identity" 2>/dev/null || true)" ]; then
+            printf 'App-server:\n  managed PID %s\n' "$pid"
+        else
+            printf 'App-server:\n  matching Desktop/SSH PID %s\n' "$pid"
+        fi
         printf 'Control socket handshake version: %s\n' "${actual:-unknown}"
-        if [ -f "$(signature_file)" ] && ! runtime_matches_server "$pid"; then
+        if [ -f "$(signature_file)" ] && { ! runtime_matches_server "$pid" || [ "codex-cli $actual" != "$version" ]; }; then
             printf '  VERSION MISMATCH: run envpilot codex remote restart\n'
         elif [ -f "$RUNTIME_ROOT/.pending-switch" ]; then
             printf '  Runtime switch pending: envpilot codex remote reconcile\n'
@@ -884,12 +931,7 @@ status_report()
             printf '  SOURCE UPDATED: run envpilot codex remote restart\n'
         fi
     else
-        existing_pid="$(find_existing_server_pid 2>/dev/null || true)"
-        if [ -n "$existing_pid" ]; then
-            printf 'App-server:\n  matching Desktop/SSH PID %s\n' "$existing_pid"
-        else
-            printf 'App-server:\n  not running or not detectable\n'
-        fi
+        printf 'App-server:\n  not running or not detectable\n'
     fi
     printf 'Protected environment injection:\n'
     if [ "$LOAD_SECRETS" != "1" ]; then

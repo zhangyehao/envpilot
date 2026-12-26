@@ -170,9 +170,13 @@ ep_install_python()
         staging="$(mktemp -d "$base/$version.XXXXXXXX")" || exit 1
         trap 'rm -rf -- "$staging"' EXIT
         archive="$staging/.download.tar.gz"
-        if [ -f "$source" ]; then cp "$source" "$archive" || exit 1; else ep_fetch_url "$source" "$archive" || exit 1; fi
-        if [ "$(ep_core_sha256 "$archive")" != "$expected" ]; then
-            ep_die "Python archive SHA-256 mismatch; the current interpreter was preserved."
+        if [ -f "$source" ]; then
+            cp "$source" "$archive" || exit 1
+            if [ "$(ep_core_sha256 "$archive")" != "$expected" ]; then
+                ep_die "Python archive SHA-256 mismatch; the current interpreter was preserved."
+            fi
+        else
+            ep_fetch_url "$source" "$archive" "$expected" || exit 1
         fi
         ep_log "Python archive SHA-256 verified."
         tar -xzf "$archive" -C "$staging" || exit 1

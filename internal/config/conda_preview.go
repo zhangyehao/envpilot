@@ -15,45 +15,59 @@ import (
 
 var condaLabel = regexp.MustCompile(`^[A-Za-z0-9_.+!*-]+$`)
 
+type condaPackage struct {
+	Name        string
+	Version     string
+	BuildString string `json:"build_string"`
+	Build       string
+	Channel     string
+	BaseURL     string `json:"base_url"`
+}
+
+func (p condaPackage) build() string {
+	if p.BuildString != "" {
+		return p.BuildString
+	}
+	return p.Build
+}
+
+type condaPlan struct {
+	Success   bool
+	Exception string `json:"exception_name"`
+	Actions   struct{ Link, Unlink []condaPackage }
+}
+
+func (plan condaPlan) print(out io.Writer, lang string) error {
+	fmt.Fprintln(out, Text(lang, "Proposed changes to base packages", "base 环境拟变更的软件包"))
+	if len(plan.Actions.Link)+len(plan.Actions.Unlink) == 0 {
+		fmt.Fprintln(out, Text(lang, "No package changes.", "无需变更软件包。"))
+		return nil
+	}
+	for _, op := range []struct {
+		symbol string
+		pkgs   []condaPackage
+	}{{"-", plan.Actions.Unlink}, {"+", plan.Actions.Link}} {
+		for _, p := range op.pkgs {
+			build := p.build()
+			if !condaLabel.MatchString(p.Name) || !condaLabel.MatchString(p.Version) || (build != "" && !condaLabel.MatchString(build)) {
+				return fmt.Errorf("E_CONDA_PLAN: invalid package record")
+			}
+			fmt.Fprintln(out, op.symbol, p.Name, p.Version, build)
+		}
+	}
+	return nil
+}
+
 // CondaPreview displays package identities and changed top-level keys. Channel URLs,
 // channel tokens, arbitrary values and solver diagnostics never enter the output.
 func CondaPreview(action, path string, in io.Reader, out io.Writer, lang string) error {
 	switch action {
 	case "packages":
-		type pkg struct {
-			Name        string
-			Version     string
-			BuildString string `json:"build_string"`
-			Build       string
-		}
-		var plan struct {
-			Success bool
-			Actions struct{ Link, Unlink []pkg }
-		}
+		var plan condaPlan
 		if err := json.NewDecoder(io.LimitReader(in, 16<<20)).Decode(&plan); err != nil || !plan.Success {
 			return fmt.Errorf("E_CONDA_PLAN: %s", Text(lang, "unable to read the Conda dry-run result", "无法读取 Conda 预演结果"))
 		}
-		fmt.Fprintln(out, Text(lang, "Proposed changes to base packages", "base 环境拟变更的软件包"))
-		if len(plan.Actions.Link)+len(plan.Actions.Unlink) == 0 {
-			fmt.Fprintln(out, Text(lang, "No package changes.", "无需变更软件包。"))
-			return nil
-		}
-		for _, op := range []struct {
-			symbol string
-			pkgs   []pkg
-		}{{"-", plan.Actions.Unlink}, {"+", plan.Actions.Link}} {
-			for _, p := range op.pkgs {
-				build := p.BuildString
-				if build == "" {
-					build = p.Build
-				}
-				if !condaLabel.MatchString(p.Name) || !condaLabel.MatchString(p.Version) || (build != "" && !condaLabel.MatchString(build)) {
-					return fmt.Errorf("E_CONDA_PLAN: invalid package record")
-				}
-				fmt.Fprintln(out, op.symbol, p.Name, p.Version, build)
-			}
-		}
-		return nil
+		return plan.print(out, lang)
 	case "condarc":
 		home, err := os.UserHomeDir()
 		if err != nil {

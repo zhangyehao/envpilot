@@ -25,6 +25,9 @@ func ReadEnvironment(path string) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("protected environment must be a regular file")
+	}
 	if err = CheckSecretPermissions(path, st); err != nil {
 		return nil, err
 	}
@@ -88,6 +91,9 @@ func ResolveReference(ref Reference) (string, error) {
 	}
 	if e != nil {
 		return "", e
+	}
+	if !st.Mode().IsRegular() || st.Size() > 1<<20 {
+		return "", fmt.Errorf("protected reference must be a regular file of at most 1 MiB")
 	}
 	if e = CheckSecretPermissions(p, st); e != nil {
 		return "", e

@@ -55,6 +55,11 @@ type UpdateResult struct {
 	RetryAt             time.Time `json:"retry_at,omitempty"`
 	FailedSource        string    `json:"failed_source,omitempty"`
 	ConsecutiveFailures int       `json:"consecutive_failures,omitempty"`
+	FailedWindows       int       `json:"failed_windows"`
+	LastFailedWindow    string    `json:"last_failed_window,omitempty"`
+	FailureCode         string    `json:"failure_code,omitempty"`
+	FailedInstall       bool      `json:"failed_install,omitempty"`
+	AlertActive         bool      `json:"alert_active"`
 	LastRecovery        time.Time `json:"last_recovery,omitempty"`
 	LastUpstreamSuccess time.Time `json:"last_upstream_success"`
 	PendingSwitch       bool      `json:"pending_switch,omitempty"`
@@ -91,6 +96,12 @@ func readUpdateState(path string) (UpdateState, error) {
 	}
 	if err == nil {
 		err = json.Unmarshal(b, &state)
+		// Older releases used "compatible" for all successful no-op installs.
+		for i := range state.Results {
+			if state.Results[i].Status == "compatible" {
+				state.Results[i].Status = "unchanged"
+			}
+		}
 	}
 	return state, err
 }
@@ -118,52 +129,71 @@ func newerVersion(latest, installed string) bool {
 // Metadata checks are bounded separately from package downloads. No provider
 // credentials or GitHub tokens are attached to these public requests.
 func fetchUpdateJSON(endpoint string, dst any) error {
+	b, err := fetchReleaseBytes(endpoint, 4<<20, true)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, dst)
+}
+
+// Release metadata, checksums and packages share rate-limit and retry handling.
+// A short read must never be mistaken for a complete checksum file.
+func fetchReleaseBytes(endpoint string, limit int64, metadata bool) ([]byte, error) {
 	parsed, err := url.Parse(endpoint)
 	if err != nil {
-		return fmt.Errorf("E_UPDATE_URL")
+		return nil, fmt.Errorf("E_UPDATE_URL")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	timeout, budget := 90*time.Second, 180*time.Second
+	if metadata {
+		timeout, budget = 8*time.Second, 20*time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
-	client := maintenanceClient(8 * time.Second)
+	client := maintenanceClient(timeout)
 	for attempt := 0; attempt < 3; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
 		if err != nil {
-			return err
+			return nil, fmt.Errorf("E_UPDATE_URL")
 		}
-		req.Header.Set("Accept", "application/json")
+		if metadata {
+			req.Header.Set("Accept", "application/json")
+		}
 		req.Header.Set("User-Agent", "envpilot-update-check")
 		resp, err := client.Do(req)
 		retry, delay := false, time.Duration(1<<attempt)*time.Second
-		if err == nil {
-			if resp.StatusCode == 200 {
-				b, readErr := io.ReadAll(io.LimitReader(resp.Body, (4<<20)+1))
-				_ = resp.Body.Close()
-				if readErr != nil || len(b) > 4<<20 {
-					return fmt.Errorf("E_UPDATE_RESPONSE")
-				}
-				return json.Unmarshal(b, dst)
+		if err != nil {
+			err = &upstreamError{Code: networkErrorCode(err), Host: parsed.Hostname()}
+			retry = true
+		} else if resp.StatusCode == http.StatusOK {
+			b, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+			_ = resp.Body.Close()
+			if int64(len(b)) > limit {
+				return nil, fmt.Errorf("E_UPDATE_RESPONSE: release response exceeds size limit")
 			}
-			retry = resp.StatusCode == 429 || resp.StatusCode == 502 || resp.StatusCode == 503 || resp.StatusCode == 504 || resp.StatusCode == 500
+			if readErr == nil {
+				return b, nil
+			}
+			err = &upstreamError{Code: networkErrorCode(readErr), Host: parsed.Hostname()}
+			retry = true
+		} else {
+			retry = resp.StatusCode == 408 || resp.StatusCode == 429 || resp.StatusCode == 502 || resp.StatusCode == 503 || resp.StatusCode == 504 || resp.StatusCode == 500
 			e := responseError(resp, parsed.Hostname(), time.Now())
 			err = e
 			if !e.RetryAt.IsZero() {
 				delay = time.Until(e.RetryAt)
 			}
 			_ = resp.Body.Close()
-		} else {
-			err = &upstreamError{Code: networkErrorCode(err), Host: parsed.Hostname()}
-			retry = true
 		}
 		if !retry || attempt == 2 || delay > 8*time.Second {
-			return err // Long rate limits are deferred to the next scheduled attempt.
+			return nil, err // Long rate limits are deferred to the next scheduled attempt.
 		}
 		select {
 		case <-ctx.Done():
-			return &upstreamError{Code: "E_UPDATE_TIMEOUT", Host: parsed.Hostname()}
+			return nil, &upstreamError{Code: "E_UPDATE_TIMEOUT", Host: parsed.Hostname()}
 		case <-time.After(max(delay, 0)):
 		}
 	}
-	return fmt.Errorf("E_UPDATE_NETWORK")
+	return nil, fmt.Errorf("E_UPDATE_NETWORK")
 }
 
 func latestUpdate(c Config, component string) (string, error) {

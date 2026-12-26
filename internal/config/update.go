@@ -90,25 +90,9 @@ func InstallCore(root string) error {
 }
 
 func downloadBytes(url string, limit int64) ([]byte, error) {
-	client := maintenanceClient(90 * time.Second)
-	resp, e := client.Get(url)
-	if e != nil {
-		return nil, e
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		host := ""
-		if resp.Request != nil {
-			host = resp.Request.URL.Hostname()
-		}
-		return nil, responseError(resp, host, time.Now())
-	}
-	b, e := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if e == nil && int64(len(b)) > limit {
-		return nil, fmt.Errorf("release response exceeds size limit")
-	}
-	return b, e
+	return fetchReleaseBytes(url, limit, false)
 }
+
 func BundleUpdate(c Config, root, configPath string) error {
 	base := "https://github.com/zhangyehao/envpilot/releases/download/"
 	if c.Install.ReleaseSource == "gitee" {

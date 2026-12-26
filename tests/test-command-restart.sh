@@ -54,8 +54,9 @@ runtime="/tmp/envpilot-restart-test-$$"
 mkdir -p "$source_dir"
 export CODEX_HOME="$HOME/.codex" ENVPILOT_CODEX_SOURCE_BIN="$source_dir"
 export ENVPILOT_CODEX_RUNTIME_DIR="$runtime" ENVPILOT_CODEX_REMOTE_READY_TIMEOUT=5
-export ENVPILOT_TEST_PYTHON="$(command -v python3)"
-export ENVPILOT_CORE="$ROOT/bin/envpilot-core"
+ENVPILOT_TEST_PYTHON="$(command -v python3)"
+export ENVPILOT_TEST_PYTHON
+export ENVPILOT_CORE="${ENVPILOT_TEST_REAL_CORE:-$ROOT/bin/envpilot-core}"
 export ENVPILOT_TEST_SERVER="$ROOT/tests/fake-codex-server.py"
 cat > "$source_dir/codex" <<'EOF'
 #!/usr/bin/env bash
@@ -68,7 +69,18 @@ chmod 700 "$source_dir/codex"
 manager="$ROOT/templates/codex-remote.sh"
 external=""
 unknown=""
-trap 'bash "$manager" stop >/dev/null 2>&1 || true; for child in "$external" "$unknown"; do if [ -n "$child" ]; then kill "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true; fi; done; rm -rf "$fixture" "$runtime"' EXIT
+cleanup_servers() {
+    local child
+    bash "$manager" stop >/dev/null 2>&1 || true
+    for child in "$external" "$unknown"; do
+        if [ -n "$child" ]; then
+            kill "$child" 2>/dev/null || true
+            wait "$child" 2>/dev/null || true
+        fi
+    done
+    rm -rf "$fixture" "$runtime"
+}
+trap cleanup_servers EXIT
 bash "$manager" ready
 pid_file="$CODEX_HOME/app-server-control/envpilot-app-server.pid"
 old="$(cat "$pid_file")"
@@ -76,14 +88,14 @@ bash "$manager" restart
 new="$(cat "$pid_file")"
 [ "$old" != "$new" ]
 kill -0 "$new"
-! ps -p "$old" -o args= | grep -q 'app-server.*--listen'
+if ps -p "$old" -o args= | grep -q 'app-server.*--listen'; then exit 1; fi
 bash "$manager" stop
 "$source_dir/codex" app-server --listen unix:// &
 external=$!
 sleep 1
 bash "$manager" restart
 wait "$external" 2>/dev/null || true
-! kill -0 "$external" 2>/dev/null
+if kill -0 "$external" 2>/dev/null; then exit 1; fi
 [ -s "$pid_file" ]
 other_home="$fixture/other-codex"
 CODEX_HOME="$other_home" "$source_dir/codex" app-server --listen unix:// &
@@ -96,7 +108,7 @@ kill -0 "$external"
 bash "$manager" ready
 rm -f "$pid_file" "$pid_file.identity"
 bash "$manager" stop
-! ENVPILOT_CODEX_REMOTE_QUIET=1 bash "$manager" running
+if ENVPILOT_CODEX_REMOTE_QUIET=1 bash "$manager" running; then exit 1; fi
 # Two simultaneous requests serialize and leave one healthy instance.
 export FAKE_CODEX_STARTS="$fixture/starts"
 "$ENVPILOT_TEST_PYTHON" - "$CODEX_HOME/app-server-control/.envpilot-app-server-start.lock.flock" "$fixture" <<'PY' &
@@ -111,7 +123,7 @@ with open(sys.argv[1], "a") as lock:
         time.sleep(0.05)
 PY
 gate_pid=$!
-for attempt in {1..100}; do [ -e "$fixture/lock-held" ] && break; sleep 0.05; done
+for _ in {1..100}; do [ -e "$fixture/lock-held" ] && break; sleep 0.05; done
 [ -e "$fixture/lock-held" ]
 bash "$manager" ready >"$fixture/ready-first.log" 2>&1 &
 first=$!
@@ -193,7 +205,50 @@ bash "$manager" stop
 echo '[TEST] reconciling after an intentional stop leaves the service stopped'
 bash "$manager" reconcile
 test ! -e "$pid_file"
-! bash "$manager" running
+if bash "$manager" running; then exit 1; fi
+echo '[TEST] cron discovers the actual listener without ss, wide ps or a PID file'
+cron_tools="$fixture/cron-bin"
+mkdir "$cron_tools"
+for tool in awk bash basename cat chmod date dirname env grep head hostname id mkdir mv nohup readlink rm sed sleep stat timeout tr uname; do
+    ln -s "$(command -v "$tool")" "$cron_tools/$tool"
+done
+cat > "$cron_tools/ps" <<'EOF'
+#!/bin/bash
+case "$*" in
+    *args=*) printf '%s\n' '  1 /very/long/truncated/path/to/the/process' ;;
+    *) exec /bin/ps "$@" ;;
+esac
+EOF
+chmod 700 "$cron_tools/ps"
+cron_manager() {
+    env -i HOME="$HOME" PATH="$cron_tools" CODEX_HOME="$CODEX_HOME" ENVPILOT_LANG=en \
+        ENVPILOT_CODEX_SOURCE_BIN="$source_dir" ENVPILOT_CODEX_RUNTIME_DIR="$runtime" \
+        ENVPILOT_CORE="$ENVPILOT_CORE" ENVPILOT_CODEX_REMOTE_READY_TIMEOUT=5 \
+        ENVPILOT_TEST_PYTHON="$ENVPILOT_TEST_PYTHON" ENVPILOT_TEST_SERVER="$ENVPILOT_TEST_SERVER" \
+        FAKE_CODEX_VERSION="$FAKE_CODEX_VERSION" FAKE_CODEX_SOCKET_SYMLINK=relative \
+        bash "$manager" "$@"
+}
+long_binary="$fixture/$(printf '%150s' '' | tr ' ' a)/codex"
+FAKE_CODEX_SOCKET_SYMLINK=relative bash -c 'exec -a "$1" "$2" "$3" app-server --listen unix://' \
+    _ "$long_binary" "$ENVPILOT_TEST_PYTHON" "$ENVPILOT_TEST_SERVER" &
+unknown=$!
+for _ in {1..100}; do
+    if [ -S "$CODEX_HOME/app-server-control/app-server-control.sock" ]; then break; fi
+    sleep 0.05
+done
+cron_manager running
+cron_manager status > "$fixture/cron-status"
+grep -F "matching Desktop/SSH PID $unknown" "$fixture/cron-status"
+grep -F "Control socket handshake version: $FAKE_CODEX_VERSION" "$fixture/cron-status"
+ret=0
+cron_manager verify-if-running || ret=$?
+[ "$ret" = 76 ]
+cron_manager reconcile
+wait "$unknown" 2>/dev/null || true
+unknown=""
+cron_manager verify-if-running
+cron_manager stop
+kill -0 "$external"
 echo '[TEST] socket symlinks are resolved for readiness, ownership and lifecycle'
 for link_mode in absolute relative; do
     export FAKE_CODEX_SOCKET_SYMLINK="$link_mode"

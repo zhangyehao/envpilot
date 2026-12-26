@@ -121,6 +121,56 @@ func TestSubscriptionCheckKeepsLastAppliedWhenUnchanged(t *testing.T) {
 	}
 }
 
+func TestSolverUpdateTracksObservedVersion(t *testing.T) {
+	for _, tc := range []struct{ after, status string }{
+		{"2.2.0", "unchanged"},
+		{"2.9.0", "updated"},
+		{"2.1.0", "failed"},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			h := testHome(t)
+			c := Defaults()
+			c.Conda.Prefix = filepath.Join(h, "base")
+			for _, command := range []string{"conda", "mamba"} {
+				if err := WriteAtomic(filepath.Join(c.Conda.Prefix, "bin", command), []byte("fixture"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c.Updates.Components = []string{"mamba"}
+			c.Updates.AutoApply, c.Updates.Envpilot, c.Updates.Models.Enabled = true, false, false
+			c.Updates.Timezone = "UTC"
+			path := filepath.Join(Dir(), "config.yaml")
+			now := time.Date(2026, 12, 25, 3, 17, 0, 0, time.UTC)
+			prev := now.Add(-7 * 24 * time.Hour)
+			old := UpdateResult{Component: "mamba", Status: "compatible", LastApplied: prev, LastAttempt: prev}
+			if err := writeMaintenanceState(path, UpdateState{Results: []UpdateResult{old}}); err != nil {
+				t.Fatal(err)
+			}
+			if st, err := readUpdateState(path); err != nil || st.Results[0].Status != "unchanged" {
+				t.Fatal(st, err)
+			}
+			version := "2.2.0"
+			u := updateRunner{
+				now:       func() time.Time { return now },
+				installed: func(Config, string, string) (string, error) { return version, nil },
+				latest:    func(Config, string) (string, error) { return "2.10.0", nil },
+				apply:     func(Config, string, string, string) error { version = tc.after; return nil },
+			}
+			st, err := u.run(c, ".", path, false)
+			got := st.Results[0]
+			if (err != nil) != (tc.status == "failed") || got.Status != tc.status || got.Installed != tc.after || got.Latest != "2.10.0" {
+				t.Fatal(got, err)
+			}
+			if tc.status == "updated" {
+				prev = now
+			}
+			if !got.LastApplied.Equal(prev) {
+				t.Fatal("wrong last installation time", got)
+			}
+		})
+	}
+}
+
 func TestCodexStagedUpdateRetriesSwitchWithoutReinstall(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix app-server lifecycle")

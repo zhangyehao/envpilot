@@ -21,6 +21,12 @@ updates:
   interval_days: 7
   auto_apply: false
 YAML
+# 0.6.0 wrote notify: false by default; an explicit preference must survive
+# the new default, even while the rest of the schema is being filled in.
+case "$old" in
+    v0.[0-5].*) ;;
+    *) printf '  notify: false\n' >> "$config" ;;
+esac
 bash "$package/envpilot.sh" setup-command --yes --non-interactive
 export PATH="$HOME/.local/bin:$PATH"
 cd "$fixture/caller"
@@ -28,6 +34,9 @@ test "$(envpilot version)" = "envpilot ${old#v}"
 envpilot self-update --yes --non-interactive
 test "$(envpilot version)" = "envpilot ${new#v}"
 envpilot config validate
+cp "$config" "$fixture/after-migration.yaml"
+envpilot config validate
+cmp "$fixture/after-migration.yaml" "$config"
 history="$(envpilot updates history --component envpilot --json)"
 python3 - "$history" "${old#v}" "${new#v}" <<'PY'
 import json
@@ -36,6 +45,14 @@ events = json.loads(sys.argv[1])
 assert any(e["before"] == sys.argv[2] and e["after"] == sys.argv[3] and e["status"] == "updated" for e in events), events
 PY
 grep -Eq '^[[:space:]]+network: +inherit' "$config"
+case "$new" in
+    v0.[0-6].*) ;;
+    *) grep -Eq '^[[:space:]]+alert_after_windows: +3([[:space:]]|$)' "$config" ;;
+esac
+case "$old" in
+    v0.[0-5].*) ;;
+    *) grep -Eq '^[[:space:]]+notify: +false([[:space:]]|$)' "$config" ;;
+esac
 grep -Fqx '# preserve this preference' "$config"
 grep -Eq 'interval_days: +7([[:space:]]|$)' "$config"
 grep -Eq "release_source: +$source([[:space:]]|$)" "$config"

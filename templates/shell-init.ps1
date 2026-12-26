@@ -2,6 +2,19 @@
 $EnvpilotConfigDirectory = if ($env:ENVPILOT_CONFIG_DIR) { $env:ENVPILOT_CONFIG_DIR } else { Join-Path $HOME '.config/envpilot' }
 $EnvpilotCompiled = Join-Path $EnvpilotConfigDirectory 'shell/config.ps1'
 if (Test-Path -LiteralPath $EnvpilotCompiled) { . $EnvpilotCompiled }
+if ($Host.Name -eq 'ConsoleHost' -and ![Console]::IsInputRedirected -and ![Console]::IsErrorRedirected -and
+    !([Environment]::GetCommandLineArgs() -match '^-(?:noninteractive|command|file|c|f)$') -and
+    $env:ENVPILOT_ROOT -and (Test-Path -LiteralPath (Join-Path $EnvpilotConfigDirectory 'updates'))) {
+    & {
+        $previous = Get-Variable LASTEXITCODE -ValueOnly -ErrorAction SilentlyContinue
+        try {
+            $core = Join-Path $env:ENVPILOT_ROOT 'bin/envpilot-core.exe'
+            $record = Join-Path $EnvpilotConfigDirectory 'core-path'
+            if (!(Test-Path -LiteralPath $core) -and (Test-Path -LiteralPath $record)) { $core = (Get-Content -LiteralPath $record -Raw).Trim() }
+            if (Test-Path -LiteralPath $core) { & $core show-notices --config $env:ENVPILOT_CONFIG_FILE --lang $env:ENVPILOT_LANG }
+        } finally { $global:LASTEXITCODE = $previous }
+    }
+}
 foreach ($EnvpilotPath in @((Join-Path $HOME '.local/bin')) + @($EnvpilotExtraPaths)) {
     if ($EnvpilotPath -and (Test-Path -LiteralPath $EnvpilotPath) -and $EnvpilotPath -notin ($env:PATH -split [IO.Path]::PathSeparator)) {
         $env:PATH += [IO.Path]::PathSeparator + $EnvpilotPath

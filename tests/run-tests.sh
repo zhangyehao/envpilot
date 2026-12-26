@@ -2122,6 +2122,7 @@ grep -q '# >>> envpilot >>>' "$tmp_apply_home/.bashrc"
 rm -rf "$tmp_apply_home"
 
 echo "[TEST] mamba uses clean mirror-only Conda configuration"
+bash "$ROOT/tests/test-conda-update.sh"
 grep -q '^default_channels: \[\]$' "$ROOT/templates/condarc"
 ! grep -q -- '-c conda-forge' "$ROOT/components/mamba.sh" "$ROOT/manifests/mamba.json" "$ROOT/envpilot.ps1"
 grep -q 'unset LD_LIBRARY_PATH PYTHONHOME PYTHONPATH' "$ROOT/components/conda.sh"
@@ -2254,11 +2255,12 @@ echo "[TEST] tmux manifest target and managed Mihomo detection"
     ep_version_at_least 3.10 3.7b
     ! ep_version_at_least 3.7 3.7b
     ! ep_version_at_least 3.5a 3.7b
-    managed="$HOME/software/mihomo/mihomo"
-    runtime="$(ep_mihomo_runtime_bin)"
-    ep_mihomo_processes_are_managed "987654321 $managed -d $HOME/.config/mihomo"
-    ep_mihomo_processes_are_managed "987654322 $runtime -d $(ep_mihomo_runtime_dir)"
-    ! ep_mihomo_processes_are_managed "987654323 /opt/external/mihomo -d /opt/external/config"
+    runtime="$(ep_mihomo_runtime_bin) -d $(ep_mihomo_runtime_dir)"
+    pattern="$(ep_mihomo_runtime_pattern)"
+    [[ "$runtime" =~ $pattern ]]
+    [[ ! "vim $runtime" =~ $pattern ]]
+    [[ ! "$runtime-other" =~ $pattern ]]
+    [[ ! "/opt/external/mihomo -d /opt/external/config" =~ $pattern ]]
 )
 
 echo "[TEST] version"

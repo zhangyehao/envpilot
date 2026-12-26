@@ -32,7 +32,23 @@ envpilot codex models status --json
 
 `refresh` 向所选供应商的 `base_url/models` 请求模型 ID，通过 `codex debug models --bundled` 读取内置目录，再向指定 `CODEX_HOME` 的 app-server 发起握手和分页 `model/list`（包含隐藏项）。`status` 读取本节点最近一次观测，可离线查看。失败会保留该来源上次成功的列表和时间，并显示新的错误状态。连续检查结果相同时 `refresh` 保持静默。上游 HTTP 状态、CLI 不支持内置查询、服务未启动分别显示；`hidden` 表示服务返回了该模型但通常不会在默认选择器展示。
 
-供应商读取用户 `$CODEX_HOME/config.toml` 的默认 `model_provider`、其 `base_url` 与 `env_key`。供应商 ID 列表和 Codex 模型元数据由上游分别维护。刷新不会生成 `models-yanhuo.json` 或写入 `model_catalog_json`。使用 Desktop 启动参数、项目配置或临时 profile 时，实际服务结果以控制 socket 一栏为准。成功的供应商请求时间记录在 `provider.last_success`。定时频率由主配置的 `updates.models` 控制。
+供应商读取用户 `$CODEX_HOME/config.toml` 的 `model_provider`，若顶层 `profile` 指定的默认配置另选了供应商，则以该配置为准。供应商 ID 列表和 Codex 模型元数据由上游分别维护。刷新不会生成 `models-yanhuo.json` 或写入 `model_catalog_json`。使用 Desktop 启动参数、项目配置或临时 profile 时，实际服务结果以控制 socket 一栏为准。成功的供应商请求时间记录在 `provider.last_success`。定时频率由主配置的 `updates.models` 控制。
+
+### 手动能用，定时模型检查却报错
+
+从 0.7.0 起，检查会区分缺少密钥、接口拒绝、内置目录读取错误和服务握手错误。先运行 `envpilot codex models refresh`，再运行 `envpilot codex models status --json`。对照 `checked_at`、各来源的 `status` 和 `last_success`；检查失败时列出的旧模型只能说明上次成功看到了什么。重复失败即使没有新输出，`refresh` 仍返回退出码 4。PowerShell 入口使用 `-Json`。
+
+| 供应商状态 | 处理方式 |
+| --- | --- |
+| `credential_unavailable` / `credential_unreadable` | 检查 `[model_providers.供应商ID]` 中 `env_key` 指向的变量名。cron 不一定读取交互 Shell 的变量。可将对应赋值放入 `secrets.file`（默认 `~/.config/secrets/api.env`，Unix 当前用户所有，权限 `600` 或 `400`），无需开启全局 `shell.load_secrets`。 |
+| `provider_auth_endpoint_mismatch` | 自定义供应商只有 `requires_openai_auth = true`，未设 `env_key`。先核实目标地址；可显式指定 `env_key`，或让 EnvPilot 的 `codex.base_url` 与供应商 `base_url` 完全相同，包括路径和末尾的 `/`。未确认地址前不会发送默认密钥。 |
+| `http_401` / `http_403` | 前者先检查选中的密钥是否有效，后者确认供应商是否允许该账户访问 `/models`。对话可用不代表目录接口可用。 |
+| `http_429` | 供应商限流；若提供 `retry_at`，等到该时间后再试。 |
+| `chatgpt_session_only` / `provider_auth_unsupported` | 仅 ChatGPT 登录时跳过默认 OpenAI 的 API 密钥检查；外部认证工具不会被执行。仍可查看内置目录和 `model/list`。 |
+
+显式 `env_key` 优先。使用 `OPENAI_API_KEY` 时，`codex.api_key.file` 可指定只存密钥的受保护文件，或用 `codex.api_key.env` 指定变量名。先读进程环境，再查 `secrets.file`。仅默认变量还可回退至 `$CODEX_HOME/auth.json` 的独立 API 密钥字段；不会转发 ChatGPT 会话令牌、跟随接口重定向或把凭据写入模型缓存。供应商既未指定认证也未要求 OpenAI 认证时，只发匿名请求。
+
+### 供应商已有模型，选择器却没显示
 
 默认不设置 `model_catalog_json`。模型发现应交给 Codex 和所选供应商；下载缓存或 Codex 内置目录是网络发现的回退，不应为了补齐下拉列表而手工伪造模型能力数据。
 
@@ -65,6 +81,8 @@ envpilot codex remote enable
 ```
 
 所有命令识别同一用户、当前节点和目标控制 socket 的实例，包括 Desktop/SSH 创建的服务。停止不再依赖 PID 文件必须存在；每次发信号前核对进程身份。其他 CODEX_HOME 和无法确认归属的进程保持不变。
+
+若持久安装已升级，控制 socket 的握手版本却没变，在实际连接的节点依次运行 `envpilot codex remote status`、`envpilot codex remote verify`。确认版本不一致后执行 `envpilot codex remote reconcile`，空闲切换完成后再次 `verify`。0.7.0 起，Linux 即使定时任务找不到 `ss` 或旧版 `ps` 截断命令行，也能从 `/proc` 检查实际参数、用户、配置目录和监听 socket。若节点限制读取这些信息且无法核实归属，保留原进程，不要按进程名批量结束服务。
 
 `restart` 必须确认新进程、实际运行文件和协议握手；`ready` 可复用健康且版本匹配的实例；`repair` 强制重建运行文件。`stop` 后再次 `enable` 会使用当前版本启动。更新前服务运行时，`update codex` 会刷新运行文件，并在确认空闲后重启。已停止的服务在下次启用时使用新版本。
 

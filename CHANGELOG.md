@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.7.0 - 2026-12-26
+
+### 中文
+
+- 自动维护默认按组件连续失败 **3 个窗口**提醒一次，同一窗口的重试不重复计数，恢复后自动解除。`envpilot updates notices` 查看记录。既有 `updates.notify: false` 会保留，需要交互提醒请改为 `true`。
+- Conda/Mamba 在同一 base 中预演并核验版本，保留固定依赖，区分未变化、兼容性阻塞和执行失败。允许共享文件系统慢启动，识别退出码为零的插件故障。
+- Codex 在精简 PATH、旧版 ps 或丢失 PID 文件时核对实际监听者。模型刷新区分供应商授权、限流、内置目录与服务状态，保留上一次成功结果，避免每小时反复请求被拒绝的接口。
+- Mihomo 使用原网络下载，核对发行摘要并试运行后再切换受管程序。失败时尝试恢复原二进制及运行状态。程序升级不再顺带更新订阅。
+- 自更新优先使用受管 Git，兼容旧版系统 Git。修复 Git 构建使用 Conda 依赖时的头文件冲突；独立 Python、平台包下载可重试短传输和临时网络故障。更新离线缓存，新增中英文用户手册及四类服务器复核指南。
+
+### English
+
+- Maintenance alerts once after **three failed windows** per component. Retries in one window count once, recovery clears the alert, and `envpilot updates notices` shows the journal. Existing `updates.notify: false` is preserved; set it to `true` for interactive alerts.
+- Conda and Mamba preview changes in the correct base, respect pins and verify actual versions. Slow startup, plugin failures, unchanged versions and blocked transactions have distinct outcomes.
+- Codex verifies the listener with a minimal PATH, truncated process listings or missing PID files. Catalog refresh distinguishes authentication, rate limits and source-specific failures, retains good observations and avoids hourly retries.
+- Mihomo downloads and verifies the new engine before cutting over. Failed changes attempt to restore the previous binary and running state. Engine upgrades preserve subscriptions.
+- Self-update prefers managed Git and supports older Git clients. Git builds avoid Conda header collisions. Standalone Python and platform downloads retry transient failures. Includes updated offline assets, bilingual user guides and a server verification checklist.
+
 ## 0.6.0 - 2026-12-01
 
 ### 中文

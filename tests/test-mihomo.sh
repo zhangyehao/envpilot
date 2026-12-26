@@ -25,7 +25,7 @@ cleanup() {
     for process in /proc/[0-9]*/exe; do
         executable="$(readlink "$process" 2>/dev/null || true)"
         case "$executable" in
-            "$runtime/mihomo"|"$runtime/mihomo (deleted)")
+            "$runtime/mihomo"|"$runtime/mihomo (deleted)"|"$fixture/external/mihomo")
                 pid="${process#/proc/}"; pid="${pid%/exe}"
                 kill -TERM "$pid" 2>/dev/null || true
                 for ((attempt=0; attempt<30; attempt++)); do
@@ -34,7 +34,7 @@ cleanup() {
                 done
                 executable="$(readlink "/proc/$pid/exe" 2>/dev/null || true)"
                 case "$executable" in
-                    "$runtime/mihomo"|"$runtime/mihomo (deleted)") kill -KILL "$pid" 2>/dev/null || true ;;
+                    "$runtime/mihomo"|"$runtime/mihomo (deleted)"|"$fixture/external/mihomo") kill -KILL "$pid" 2>/dev/null || true ;;
                 esac
                 ;;
         esac
@@ -174,9 +174,34 @@ PY
 expect_failure "$fixture/noninteractive.log" E_INPUT_REQUIRED mihomo select --non-interactive
 expect_failure "$fixture/json-input.log" E_INPUT_REQUIRED mihomo select --json
 
+printf '[TEST] a missing managed binary never leads to taking over an external service\n'
+mkdir -p "$fixture/external"
+# A multi-call coreutils binary dispatches by argv[0] and cannot be
+# renamed from sleep to mihomo. Block in the renamed shell's own builtin.
+cp "$(command -v bash)" "$fixture/external/mihomo"
+mkfifo "$fixture/external/wait"
+"$fixture/external/mihomo" --noprofile --norc -c 'read -r -t 180 _' <>"$fixture/external/wait" &
+external_pid=$!
+for _ in {1..50}; do
+    [ "$(readlink "/proc/$external_pid/exe" || true)" != "$fixture/external/mihomo" ] || break
+    sleep 0.05
+done
+[ "$(readlink "/proc/$external_pid/exe")" = "$fixture/external/mihomo" ]
+mv "$HOME/software/mihomo/mihomo" "$fixture/managed"
+for action in update install; do
+    expect_failure "$fixture/external-$action.log" E_MIHOMO_UNMANAGED "$action" mihomo --mode offline --yes --non-interactive
+    kill -0 "$external_pid"
+    [ ! -e "$HOME/software/mihomo/mihomo" ]
+    cmp "$HOME/.config/mihomo/config.yaml" "$fixture/original.yaml"
+done
+mv "$fixture/managed" "$HOME/software/mihomo/mihomo"
+
 printf '[TEST] real engine, authenticated controller, Unicode names and JSON selection\n'
+printf 'not an engine\n' > "$HOME/.config/mihomo/mihomo"
 ep mihomo start > "$fixture/start.log" 2>&1
 first_pid="$(cat "$runtime/mihomo.pid")"
+[ ! -e "$runtime/subscription.url" ]
+cmp "$HOME/software/mihomo/mihomo" "$runtime/mihomo"
 python3 - <<'PY'
 import os, urllib.error, urllib.request
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -257,11 +282,62 @@ PY
 assert_selection "$ENVPILOT_TEST_MIHOMO_NODE"
 assert_state "$ENVPILOT_TEST_MIHOMO_NODE"
 
+printf '[TEST] a damaged engine never stops the proxy; failed startup rolls back the binary and saved selection\n'
+cp "$HOME/software/mihomo/mihomo" "$fixture/previous"
+printf 'truncated' > "$fixture/bad.gz"
+if ep update mihomo --mode offline --asset-path "$fixture/bad.gz" --yes > "$fixture/bad.log" 2>&1; then exit 1; fi
+[ "$(cat "$runtime/mihomo.pid")" = "$first_pid" ]
+printf '#!/bin/sh\necho "Mihomo Meta v99.99.99 linux amd64"\nexit 9\n' | gzip > "$fixture/invalid-version.gz"
+expect_failure "$fixture/invalid-version.log" E_MIHOMO_ASSET update mihomo --mode offline --asset-path "$fixture/invalid-version.gz" --yes
+printf '#!/bin/sh\necho "Mihomo Meta v0.1.0 linux amd64"\n' | gzip > "$fixture/downgrade.gz"
+expect_failure "$fixture/downgrade.log" E_MIHOMO_DOWNGRADE update mihomo --mode offline --asset-path "$fixture/downgrade.gz" --yes
+[ "$(cat "$runtime/mihomo.pid")" = "$first_pid" ]
+# Simulate a shared install already changed on another node. Roll back to
+# the actual local engine, leaving the shared binary exactly as it was.
+printf '#!/bin/sh\necho "Mihomo Meta v1.0.0 linux amd64"\n' > "$fixture/shared-engine"
+chmod 700 "$fixture/shared-engine"
+cp "$fixture/shared-engine" "$HOME/software/mihomo/mihomo"
+cat <<'EOF' | gzip > "$fixture/fail-at-start.gz"
+#!/bin/sh
+case "$1" in
+    -v) echo "Mihomo Meta v99.99.99 linux amd64"; exit 0 ;;
+    -t) exit 0 ;;
+    *) exit 1 ;;
+esac
+EOF
+if ep update mihomo --mode offline --asset-path "$fixture/fail-at-start.gz" --yes > "$fixture/rollback.log" 2>&1; then exit 1; fi
+grep -q 'E_MIHOMO_UPDATE' "$fixture/rollback.log" || { cat "$fixture/rollback.log"; exit 1; }
+cmp "$fixture/shared-engine" "$HOME/software/mihomo/mihomo"
+cmp "$fixture/previous" "$runtime/mihomo"
+kill -0 "$external_pid"
+assert_selection "$ENVPILOT_TEST_MIHOMO_NODE"
+cp "${assets[${#assets[@]}-1]}" "$fixture/candidate.gz"
+before_pid="$(cat "$runtime/mihomo.pid")"
+ep update mihomo --mode offline --asset-path "$fixture/candidate.gz" --yes > "$fixture/upgrade.log" 2>&1 || { cat "$fixture/upgrade.log"; exit 1; }
+[ "$(cat "$runtime/mihomo.pid")" != "$before_pid" ]
+kill -0 "$external_pid"
+kill -TERM "$external_pid"
+wait "$external_pid" || true
+cmp "$HOME/.config/mihomo/config.yaml" "$fixture/original.yaml"
+cmp "$HOME/.config/mihomo/subscription.url" "$fixture/original-subscription"
+assert_selection "$ENVPILOT_TEST_MIHOMO_NODE"
+
+printf '[TEST] a stale local engine is refreshed without rewriting an up-to-date shared installation\n'
+before_pid="$(cat "$runtime/mihomo.pid")"
+printf '\n' >> "$HOME/software/mihomo/mihomo"
+binary_stat="$(stat -c '%i:%y' "$HOME/software/mihomo/mihomo")"
+ep update mihomo --mode offline --yes > "$fixture/shared-engine.log" 2>&1 || { cat "$fixture/shared-engine.log"; exit 1; }
+[ "$(cat "$runtime/mihomo.pid")" != "$before_pid" ]
+[ "$(stat -c '%i:%y' "$HOME/software/mihomo/mihomo")" = "$binary_stat" ]
+cmp "$HOME/software/mihomo/mihomo" "$runtime/mihomo"
+assert_selection "$ENVPILOT_TEST_MIHOMO_NODE"
+
 printf '[TEST] restart and stop/start preserve selections without Mihomo cache.db\n'
 ep mihomo restart > "$fixture/restart.log" 2>&1
 [ "$(cat "$runtime/mihomo.pid")" != "$first_pid" ]
 assert_selection "$ENVPILOT_TEST_MIHOMO_NODE"
 ep mihomo stop > "$fixture/stop.log" 2>&1
+ep update mihomo --mode offline --asset-path "$fixture/candidate.gz" --yes > "$fixture/stopped-upgrade.log" 2>&1
 [ ! -e "$runtime/mihomo.pid" ]
 ep mihomo nodes --json > "$fixture/stopped.json"
 python3 - "$fixture/stopped.json" <<'PY'

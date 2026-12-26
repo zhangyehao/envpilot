@@ -13,10 +13,11 @@ import (
 )
 
 type maintenanceNotice struct {
-	ID        uint64    `json:"id"`
-	At        time.Time `json:"at"`
-	Component string    `json:"component"`
-	Status    string    `json:"status"`
+	ID            uint64    `json:"id"`
+	At            time.Time `json:"at"`
+	Component     string    `json:"component"`
+	Status        string    `json:"status"`
+	FailedWindows int       `json:"failed_windows,omitempty"`
 }
 
 func printNotices(w io.Writer, ns []maintenanceNotice, lang string) error {
@@ -24,12 +25,39 @@ func printNotices(w io.Writer, ns []maintenanceNotice, lang string) error {
 		status := n.Status
 		if status == "recovered" {
 			status = Text(lang, "recovered", "已恢复")
+		} else if n.FailedWindows > 0 {
+			status += fmt.Sprintf(" (%d %s) · envpilot updates status", n.FailedWindows, Text(lang, "failed windows", "个维护窗口连续失败"))
 		}
 		if _, err := fmt.Fprintf(w, "%s %s: %s %s\n", updateTime(n.At), Text(lang, "Maintenance notice", "维护提醒"), n.Component, status); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func pendingAlerts(b scheduledTrigger, last uint64) []maintenanceNotice {
+	var pending []maintenanceNotice
+	for _, n := range b.Notices {
+		if n.ID <= last || n.Status == "recovered" {
+			continue
+		}
+		active := b.Active[n.Component] && n.FailedWindows > 0
+		if n.Component == "config" {
+			active = !b.ConfigInvalidSince.IsZero() && !n.At.Before(b.ConfigInvalidSince)
+		}
+		if !active {
+			continue
+		}
+		// The user may have missed several complete fail/recover cycles.
+		for i, old := range pending {
+			if old.Component == n.Component {
+				pending = append(pending[:i], pending[i+1:]...)
+				break
+			}
+		}
+		pending = append(pending, n)
+	}
+	return pending
 }
 
 // Explicit notices queries are read-only. Interactive display acknowledges its
@@ -70,6 +98,17 @@ func MaintenanceNotices(path, lang, format string, interactive bool) error {
 		return nil
 	}
 	err = WithUpdateLock(func() error {
+		fresh, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		b = scheduledTrigger{}
+		if err = json.Unmarshal(fresh, &b); err != nil {
+			return err
+		}
+		if b.Notify == nil || !*b.Notify {
+			return nil
+		}
 		ackFile := file + ".seen"
 		ack, readErr := os.ReadFile(ackFile)
 		if readErr != nil && !os.IsNotExist(readErr) {
@@ -79,12 +118,8 @@ func MaintenanceNotices(path, lang, format string, interactive bool) error {
 		if last >= b.LastNotice {
 			return nil
 		}
-		for _, n := range b.Notices {
-			if n.ID > last {
-				if e := printNotices(os.Stderr, []maintenanceNotice{n}, lang); e != nil {
-					return e
-				}
-			}
+		if e := printNotices(os.Stderr, pendingAlerts(b, last), lang); e != nil {
+			return e
 		}
 		return WriteAtomic(ackFile, []byte(strconv.FormatUint(b.LastNotice, 10)+"\n"), 0600)
 	})

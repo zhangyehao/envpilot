@@ -68,20 +68,21 @@ type Codex struct {
 	APIKey                     Reference `yaml:"api_key" json:"api_key"`
 }
 type Updates struct {
-	Notify          bool                       `yaml:"notify" json:"notify"`
-	Network         string                     `yaml:"network" json:"network"`
-	MaintenanceHost string                     `yaml:"maintenance_host" json:"maintenance_host"`
-	Policies        map[string]ComponentPolicy `yaml:"policies" json:"policies"`
-	Subscription    RefreshPolicy              `yaml:"subscription" json:"subscription"`
-	Models          RefreshPolicy              `yaml:"models" json:"models"`
-	Enabled         bool                       `yaml:"enabled" json:"enabled"`
-	IntervalDays    int                        `yaml:"interval_days" json:"interval_days"`
-	AutoApply       bool                       `yaml:"auto_apply" json:"auto_apply"`
-	Components      []string                   `yaml:"components" json:"components"`
-	Envpilot        bool                       `yaml:"envpilot" json:"envpilot"`
-	WindowStart     string                     `yaml:"window_start" json:"window_start"`
-	WindowEnd       string                     `yaml:"window_end" json:"window_end"`
-	Timezone        string                     `yaml:"timezone" json:"timezone"`
+	Notify            bool                       `yaml:"notify" json:"notify"`
+	AlertAfterWindows int                        `yaml:"alert_after_windows" json:"alert_after_windows"`
+	Network           string                     `yaml:"network" json:"network"`
+	MaintenanceHost   string                     `yaml:"maintenance_host" json:"maintenance_host"`
+	Policies          map[string]ComponentPolicy `yaml:"policies" json:"policies"`
+	Subscription      RefreshPolicy              `yaml:"subscription" json:"subscription"`
+	Models            RefreshPolicy              `yaml:"models" json:"models"`
+	Enabled           bool                       `yaml:"enabled" json:"enabled"`
+	IntervalDays      int                        `yaml:"interval_days" json:"interval_days"`
+	AutoApply         bool                       `yaml:"auto_apply" json:"auto_apply"`
+	Components        []string                   `yaml:"components" json:"components"`
+	Envpilot          bool                       `yaml:"envpilot" json:"envpilot"`
+	WindowStart       string                     `yaml:"window_start" json:"window_start"`
+	WindowEnd         string                     `yaml:"window_end" json:"window_end"`
+	Timezone          string                     `yaml:"timezone" json:"timezone"`
 }
 
 // A nil override inherits the corresponding global setting, including false.
@@ -184,7 +185,7 @@ func Defaults() Config {
 	for _, name := range Names {
 		policies[name] = ComponentPolicy{}
 	}
-	return Config{Version: 1, Language: "auto", Install: Install{Components: []string{}, Mode: "online", Prefix: "~/software", ReleaseSource: "github"}, Shell: Shell{Enabled: true, Modules: []string{}, Paths: []string{}}, Mihomo: Mihomo{ProxyPort: 42290, APIPort: 60290, SubscriptionNetwork: "auto", Subscription: Reference{File: "~/.config/mihomo/subscription.url"}, GroupOrder: []string{}}, Conda: Conda{Distribution: "miniconda", CondarcPolicy: "preserve"}, Codex: Codex{Home: "~/.codex", ReadyTimeout: 60, ModelContextWindow: 512000, ModelAutoCompactTokenLimit: 450000, APIKey: Reference{Env: "OPENAI_API_KEY"}}, Updates: Updates{Network: "inherit", Enabled: true, IntervalDays: 3, Components: append([]string{}, Names...), Envpilot: true, WindowStart: "03:00", WindowEnd: "05:00", Timezone: "Local", Policies: policies, Models: RefreshPolicy{Enabled: true, IntervalDays: 3}, Subscription: RefreshPolicy{IntervalDays: 3}}, Secrets: Reference{File: "~/.config/secrets/api.env"}, Env: map[string]string{}}
+	return Config{Version: 1, Language: "auto", Install: Install{Components: []string{}, Mode: "online", Prefix: "~/software", ReleaseSource: "github"}, Shell: Shell{Enabled: true, Modules: []string{}, Paths: []string{}}, Mihomo: Mihomo{ProxyPort: 42290, APIPort: 60290, SubscriptionNetwork: "auto", Subscription: Reference{File: "~/.config/mihomo/subscription.url"}, GroupOrder: []string{}}, Conda: Conda{Distribution: "miniconda", CondarcPolicy: "preserve"}, Codex: Codex{Home: "~/.codex", ReadyTimeout: 60, ModelContextWindow: 512000, ModelAutoCompactTokenLimit: 450000, APIKey: Reference{Env: "OPENAI_API_KEY"}}, Updates: Updates{Notify: true, AlertAfterWindows: 3, Network: "inherit", Enabled: true, IntervalDays: 3, Components: append([]string{}, Names...), Envpilot: true, WindowStart: "03:00", WindowEnd: "05:00", Timezone: "Local", Policies: policies, Models: RefreshPolicy{Enabled: true, IntervalDays: 3}, Subscription: RefreshPolicy{IntervalDays: 3}}, Secrets: Reference{File: "~/.config/secrets/api.env"}, Env: map[string]string{}}
 }
 func Load(path string, overrides map[string]string) (Resolved, error) {
 	if path == "" {
@@ -510,12 +511,13 @@ func Encode(c Config) ([]byte, error) {
 	}
 	comments := map[string][2]string{
 		"conda.condarc_policy":                 {"preserve keeps an existing .condarc; template previews changes, backs up and replaces it.", "preserve 保留已有 .condarc；template 预览差异后备份并采用模板。"},
-		"updates.notify":                       {"Save local notices on failure and recovery and show unread notices during an interactive status or plan.", "在失败和恢复时保存本地提醒，交互运行 doctor、updates status 或 plan 时显示未读提醒。"},
+		"updates.notify":                       {"Show each active alert once in an interactive shell, doctor, status or plan. Recovery clears it silently.", "在交互终端启动、doctor、updates status 或 plan 时提醒一次，恢复后自动解除。"},
+		"updates.alert_after_windows":          {"Alert after this many failed maintenance windows per component (1-365). Retries in a single window count once.", "各组件连续失败多少个维护窗口后告警（1–365）。同一窗口内的多次重试只计一次。"},
 		"updates.network":                      {"Maintenance connections: inherit the launcher environment, connect directly (direct), or use the configured local Mihomo (proxy).", "维护联网方式：inherit 沿用启动器环境；direct 直连；proxy 使用配置的本机 Mihomo。"},
 		"updates.maintenance_host":             {"Host allowed to install shared tools or refresh subscriptions automatically; empty allows this node.", "允许自动更新共享安装和订阅的主机名；空值允许本节点。"},
 		"updates.policies":                     {"Per-component overrides: null inherits updates.interval_days, auto_apply, window_start or window_end. Use true/false for auto_apply.", "各组件可独立覆盖天数、自动安装开关、窗口起止时间；null 继承全局设置，auto_apply 可填 true/false。"},
 		"updates.subscription":                 {"Refresh the saved protected Mihomo subscription at the configured interval during Mihomo's window. Opt in explicitly.", "在 Mihomo 维护窗口内按指定天数刷新已保存的受保护订阅。enabled 为 true 时启用。"},
-		"updates.models":                       {"Check model catalogs for an installed Codex at this interval (days).", "按指定间隔天数检查已安装 Codex 的模型目录。"},
+		"updates.models":                       {"Check Codex catalogs at this interval in days, including after failures. A later provider retry time takes precedence.", "按指定间隔天数检查已安装 Codex 的模型目录，失败后也按此间隔重试。供应商要求更晚时顺延。"},
 		"version":                              {"Configuration format version; not the application version.", "配置格式版本，不是软件版本。"},
 		"language":                             {"auto, en or zh-CN", "auto 自动选择、en 英文、zh-CN 简体中文。"},
 		"install.components":                   {"Choose components: mihomo, git, python, conda, mamba, codex, github, tmux.", "选择安装组件：mihomo、git、python、conda、mamba、codex、github、tmux。"},
@@ -551,11 +553,11 @@ func Encode(c Config) ([]byte, error) {
 		"codex.ready_timeout":                  {"Protocol readiness timeout in seconds, 1-600.", "协议就绪等待秒数，1–600。"},
 		"codex.model_context_window":           {"Context window in tokens when creating a new Codex config.toml.", "创建 Codex config.toml 时使用的上下文窗口，单位为 token。"},
 		"codex.model_auto_compact_token_limit": {"Auto-compaction threshold when creating a new Codex config.toml.", "创建 Codex config.toml 时使用的自动压缩阈值，单位为 token。"},
-		"codex.base_url":                       {"Provider URL used only for a new Codex configuration; not a model catalog URL.", "仅用于新建 Codex 配置的供应商地址，不是模型目录地址。"},
+		"codex.base_url":                       {"Provider base URL for new Codex configs. For custom providers with requires_openai_auth and no env_key, model checks require this exact URL before using the default API key.", "新建 Codex 配置时的供应商地址。自定义供应商启用 requires_openai_auth 且未设 env_key 时，模型检查仅在此地址与供应商 base_url 完全一致时使用默认 API 密钥。"},
 		"codex.api_key":                        {"Reference an API-key environment variable or protected file.", "引用存放 API key 的环境变量或受保护文件。"},
 		"secrets":                              {"Assignment-only environment file; Unix mode 600/400, current user owner.", "仅含变量赋值的文件；Unix 权限 600/400，属于当前用户。"},
 		"updates.enabled":                      {"Allow scheduled checks; register the timer with envpilot updates enable.", "允许定时检查；用 envpilot updates enable 登记定时任务。"},
-		"updates.interval_days":                {"Days between successful checks, 1-365; failures retry after one hour.", "成功检查的间隔天数，1–365；失败后 1 小时重试。"},
+		"updates.interval_days":                {"Days between successful checks, 1–365. Most failures retry after one hour, subject to rate limits, installation windows and the separate model interval.", "成功检查的间隔天数，1–365。多数失败 1 小时后重试；限流、安装窗口及独立的模型检查间隔可能推迟重试。"},
 		"updates.auto_apply":                   {"Automatically install new stable releases; Codex restarts may interrupt tasks.", "是否自动安装新稳定版；Codex 重启可能中断任务。"},
 		"updates.components":                   {"Components to check/update; only installed managed tools are updated automatically.", "需要检查/更新的组件；只自动更新已安装且受管的工具。"},
 		"updates.envpilot":                     {"Check/update envpilot and copied management scripts.", "是否检查/更新 envpilot 及已复制的管理脚本。"},

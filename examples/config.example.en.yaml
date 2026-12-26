@@ -1,4 +1,4 @@
-# envpilot 0.5.1 — complete configuration example / 完整配置样例
+# EnvPilot — complete configuration example
 # Copy selected settings into ~/.config/envpilot/config.yaml; keep existing user settings.
 # See docs/CONFIG.md or docs/CONFIG.zh-CN.md for protected-file setup.
 
@@ -100,7 +100,9 @@ codex:
   # Token budget and auto-compaction threshold used when first creating config.toml.
   model_context_window: 512000
   model_auto_compact_token_limit: 450000
-  # Provider base URL for NEW config only. Existing ~/.codex/config.toml is preserved. No model JSON override.
+  # Provider base URL for new Codex configs. Existing config.toml and model catalogs are preserved.
+  # For a custom provider with requires_openai_auth=true and no env_key, model checks use the
+  # default API key only when this URL exactly matches the provider's base_url (including its path).
   base_url: ""
   # Use env OR file. Do not place the key itself in YAML. Existing auth.json is preserved.
   api_key:
@@ -113,11 +115,14 @@ codex:
 updates:
   # Maintenance network: inherit the launcher environment, direct, or proxy through local Mihomo.
   network: inherit
-  # Record deduplicated failure/recovery notices for the next interactive doctor, status or plan.
-  notify: false
+  # Show one local alert in an interactive shell, doctor, updates status or plan. Clear it silently on recovery.
+  notify: true
+  # Consecutive failed maintenance windows per component (1–365). Retries in one window count once.
+  alert_after_windows: 3
   # Allow scheduled runs; false pauses them without deleting history or the task.
   enabled: true
-  # Successful check interval: 1-365 days. Failures retry after one hour.
+  # Successful check interval: 1–365 days. Most failures retry after one hour;
+  # rate limits, installation windows and the separate model interval may delay a retry.
   interval_days: 3
   # Set true for unattended installation in the window below; Codex restart can interrupt tasks.
   auto_apply: false
@@ -148,7 +153,8 @@ updates:
     tmux: {interval_days: null, auto_apply: null, window_start: null, window_end: null}
   # Opt in to refresh the protected subscription in Mihomo's window. Applying a new subscription can restart the proxy.
   subscription: {enabled: false, interval_days: 3}
-  # Check catalogs when Codex is installed. Report changes in model IDs, visibility or status.
+  # Check catalogs when Codex is installed. Failed refreshes also wait this interval
+  # or until a later provider retry time; use envpilot codex models refresh after fixing a key.
   models: {enabled: true, interval_days: 3}
 
 # Protected assignment-only environment file; never shell scripts. Unix mode 600/400, owned by you.

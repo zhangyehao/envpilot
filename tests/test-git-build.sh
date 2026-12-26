@@ -7,7 +7,17 @@ scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 export REAL_GIT REAL_CC REAL_LN REAL_CP
 REAL_GIT=$(command -v git)
-REAL_CC=$(command -v cc)
+# A Conda compiler can have a target-prefixed name without a `cc` symlink.
+# Save the real compiler, then let the fixture's cc intercept build probes.
+if [ -n "${CC:-}" ]; then
+    REAL_CC=$(command -v "$CC") || { echo "Git test: CC is not executable: $CC" >&2; exit 1; }
+else
+    REAL_CC=$(command -v cc || command -v gcc || command -v clang) || {
+        echo 'Git test requires a C compiler. Set CC to the compiler executable or add cc, gcc or clang to PATH.' >&2
+        exit 1
+    }
+fi
+unset CC
 REAL_LN=$(command -v ln)
 REAL_CP=$(command -v cp)
 export HOME="$scratch/home" EP_PREFIX="$scratch/managed" ENVPILOT_ROOT="$ROOT"
@@ -18,9 +28,21 @@ dep="$ENVPILOT_GIT_DEPENDENCY_PREFIX"
 mkdir -p "$HOME" "$TMPDIR" "$scratch/compiler" "$scratch/git-2.56.1" "$dep/include/curl" "$dep/include/openssl" "$dep/lib"
 touch "$dep/include/curl/curl.h" "$dep/include/openssl/rand.h" "$dep/include/iconv.h"
 touch "$dep/lib/libcurl.so" "$dep/lib/libssl.so" "$dep/lib/libcrypto.so" "$dep/lib/libiconv.so"
+printf '#error external archive.h shadowed the Git source header\n' > "$dep/include/archive.h"
+printf '#define FROM_SELECTED_PREFIX 1\n' > "$dep/include/envpilot-probe.h"
+mkdir "$scratch/git-2.56.1/builtin"
+printf '#define FROM_GIT_SOURCE 1\n' > "$scratch/git-2.56.1/archive.h"
+cat > "$scratch/git-2.56.1/builtin/archive.c" <<'C'
+#include "archive.h"
+#include <envpilot-probe.h>
+int main(void) { return !(FROM_GIT_SOURCE && FROM_SELECTED_PREFIX); }
+C
 cat > "$scratch/compiler/cc" <<'CC'
 #!/usr/bin/env bash
 set -eu
+for arg do
+    if [ "$arg" = builtin/archive.c ]; then exec "$REAL_CC" "$@"; fi
+done
 out=''
 source=''
 while (($#)); do
@@ -52,6 +74,8 @@ SH
 cat > "$scratch/git-2.56.1/configure" <<'SH'
 #!/bin/sh
 set -eu
+"$CC" -I. builtin/archive.c -o check-headers
+./check-headers
 for arg do case "$arg" in --prefix=*) echo "${arg#--prefix=}" > prefix ;; esac; done
 SH
 cat > "$scratch/compiler/make" <<'SH'
@@ -59,12 +83,14 @@ cat > "$scratch/compiler/make" <<'SH'
 set -eu
 printf '%s\n' "$*" >> "$TRACE"
 if [ "${FAIL_BUILD:-}" = 1 ]; then exit 1; fi
+"$CC" -I. -c builtin/archive.c -o archive.o
 if [[ ${!#} == install ]]; then
     p=$(cat prefix)
     mkdir -p "$p/bin" "$p/libexec/git-core"
     {
         echo '#!/usr/bin/env bash'
         echo 'if [[ "$1" == --version ]]; then echo "git version 2.56.1"; exit; fi'
+        if [ "${FAIL_ARCHIVE:-}" = 1 ]; then echo 'if [[ "$3" == archive ]]; then exit 1; fi'; fi
         printf 'if [[ "$1" == --exec-path ]]; then echo %q; exit; fi\n' "$p/libexec/git-core"
         printf 'exec %q "$@"\n' "$REAL_GIT"
     } > "$p/bin/git"
@@ -96,6 +122,8 @@ grep -q -- '^NO_RUST=YesPlease .*CSPRNG_METHOD=openssl .* install$' "$TRACE"
 test "$("$base/current/bin/git" --version)" = 'git version 2.56.1'
 prev=$(readlink "$base/current")
 if FAIL_BUILD=1 ep_git_stage install "$EP_GIT_VERSION" "$scratch/git-2.56.1.tar.xz"; then exit 1; fi
+test "$(readlink "$base/current")" = "$prev"
+if FAIL_ARCHIVE=1 ep_git_stage install "$EP_GIT_VERSION" "$scratch/git-2.56.1.tar.xz"; then exit 1; fi
 test "$(readlink "$base/current")" = "$prev"
 if ENVPILOT_GIT_DEPENDENCY_PREFIX="$scratch/missing" ep_git_preflight; then exit 1; fi
 LINKLESS=1 ep_git_stage install "$EP_GIT_VERSION" "$scratch/git-2.56.1.tar.xz"
