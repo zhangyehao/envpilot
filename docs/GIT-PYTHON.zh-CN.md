@@ -1,5 +1,7 @@
 # Git 和 Python
 
+[English](GIT-PYTHON.md)
+
 ## 版本策略
 
 envpilot 不会因为命令存在就盲目覆盖系统软件：
@@ -50,9 +52,24 @@ Linux/macOS 更新时先在独立版本目录解压。归档内的 `bin/python3`
 
 旧 glibc 主机如果已有 Conda Python 3.9+，envpilot 优先使用 Conda，不再创建第二个解释器。缺少编译器、开发库或可用资产时，安装会停止并给出原因，不会记录虚假的完成状态。
 
-## 非交互 shell
+## 选择日常命令和排查升级故障
 
-受管 Bash/zsh 模板会在真实 TTY 判断之前加入用户态 Git/Python 路径，因此 SSH 命令、scp/rsync、批处理和 Codex 子进程可以找到已安装版本。这里的 PATH 设置必须保持安静；不要在非交互 profile 中执行模块加载、输出提示或耗时探测。
+安装受管版本和把它放在 PATH 最前面是两个选择。若希望同时安装并在日常 Bash/zsh 中优先使用它们，先在已有配置的 `shell` 段设置 `prefer_managed: [git, python]`，执行所需的 `install` 命令后运行 `envpilot apply-shell`，再开一个终端核对。只想使用其中一个就只列它的名字。已有同名别名或函数仍优先；已激活的 Conda 环境或 venv 仍使用自己的 Python。非交互 SSH 还要看远端是否读取包含加载块的 profile。
+
+| 现象 | 下一步 |
+|---|---|
+| `self-update` 报 `unknown option: -C`，但自己运行 `git --version` 正常 | 旧版定时任务可能找到了系统 Git。按[升级与恢复](UPGRADE.zh-CN.md)临时指定受管 Git 完成首次升级。 |
+| Git 编译提示缺少 `sys/random.h` 或报错指向 Anaconda 的 `archive.h` | 升到 0.7.0，运行 `envpilot preflight git`。查看编译器、依赖前缀和随机数来源。缺少 `getrandom` 时需要可用的 OpenSSL；Git 自带的头文件优先于指定依赖目录的同名文件。若手动设置过 `CPPFLAGS=-I...`，检查是否仍有冲突。 |
+| Git 编译完但未切换 | 检查 `envpilot updates history --component git` 和构建日志。切换前还要验证版本、HTTPS 辅助程序、本地提交和克隆、`fsck` 和归档读回；验证失败保留旧版本。HTTPS 辅助程序通过不代表网络能访问 GitHub。 |
+| Python 报 `E_DOWNLOAD_TRANSFER`、`E_DOWNLOAD_CHECKSUM` 或 `E_UPDATE_HTTP_504` | 运行 `envpilot preflight network`。下载器最多尝试四次，每次使用新临时文件；反复失败时不要跳过校验。可转为下方的离线命令。 |
+| Python 报符号链接或执行权限错误 | 运行 `envpilot preflight python`。包内指向同一安装目录的合法相对链接受支持；安装文件系统本身仍需允许创建和执行这些链接。 |
+
+离线更新受管 Python 时，把与服务器架构对应的官方 `install_only` 包和同次发布的 `SHA256SUMS` 放在同一目录。下面假定 `~/Downloads/python` 里只有一个候选归档：
+
+```bash
+envpilot update python --mode offline --asset-path "$HOME"/Downloads/python/cpython-*-install_only.tar.gz
+envpilot updates history --component python
+```
 
 ## 验证
 

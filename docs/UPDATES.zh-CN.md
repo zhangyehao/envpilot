@@ -16,6 +16,8 @@ Codex 有活跃任务时延后切换，返回 `deferred`。下一次允许安装
 
 ```yaml
 updates:
+  notify: true
+  alert_after_windows: 3
   enabled: true
   interval_days: 3
   auto_apply: true
@@ -77,7 +79,7 @@ Linux 的 cron 服务必须在运行；systemd 用户实例是否在退出登录
 
 定时任务只处理 `updates.components` 中已经安装的组件。受管 Git/Python、Mihomo、GitHub CLI、tmux，以及已有 Conda/Mamba 和 Codex 使用各自的升级路径。外部或系统安装显示 `external`，交给原包管理器维护；不会偷偷取得管理员权限或替换系统目录。
 
-Git/tmux 的在线更新查询上游稳定版；受管 Python 选择匹配平台的稳定资源。Conda/Mamba 由现有环境的解析器选择兼容版本。上游有新版但安装器保留当前兼容版本时显示 `compatible`，不谎报已升级。开发版/预发布版不自动降级；新组件由 `install` 或 `apply` 显式安装。
+Git/tmux 在线查询稳定版；受管 Python 选择匹配平台的稳定资源。Conda/Mamba 的上游标签只作参考，能否更新取决于该 base 的频道、依赖和固定版本。`unchanged`（含旧 `compatible`）只表示未变，不证明已达到最高兼容版本。`blocked` 表示求解或保护规则阻止了这次变更，需查看原因；不反复按故障重试。见 [Conda 与 Mamba](CONDA-MAMBA.zh-CN.md)。开发版/预发布版不自动降级；新组件由 `install` 或 `apply` 显式安装。
 
 所有 envpilot 安装/更新共用进程锁；并发运行会返回 `E_UPDATE_BUSY`，崩溃后锁自动释放。Git 自更新遇到本地修改或分叉停止；旧源码/配置保留。发布包更新校验 SHA-256。共享 home 时在 updates.maintenance_host 指定负责写入持久安装的节点，并在其上登记任务。需要自动核验本地 Codex 的其他节点可分别登记；登记脚本和运行记录按节点保存。
 
@@ -112,6 +114,12 @@ envpilot updates notices
 
 `preflight network` 在当前进程用所选路由探测 GitHub API、npm 和已选择的 Gitee 发布来源。用 `inherit` 时，登录终端与调度器的代理环境可能不同。查看 `doctor` 的“定时任务联网”可核对真正由调度器完成的上游查询、路由、时间和结果。尚未访问的来源没有记录。已知的限流恢复时间写入受影响组件的状态，自动唤醒及强制检查均等待该时间。同一 Gitee 版本的 API 受限时，EnvPilot 可以从公开的最新发行标签跳转和具名附件获取版本包，仍验证 SHA-256。
 
-“上次定时触发”可能显示空闲。另看“最近实际维护”、每个组件的连续失败次数、下次重试和恢复时间。无效配置会记录 `E_UPDATE_CONFIG_INVALID`，此时 `updates status --json` 仍输出上次持久化的诊断并以非零码退出。设置 `updates.notify: true` 可保存最近 64 条本地失败/恢复提醒。在交互终端执行 `doctor`、`updates status` 或 `plan` 时，未读提醒显示一次。用 `updates notices` 可以随时回看。
+## 告警如何计算
+
+`updates.alert_after_windows` 默认 `3`（1–365）。每个节点、配置和组件独立计数。以该组件时区的窗口开始时间为一天的分界，跨午夜仍算一个窗口；只计算实际执行维护且失败的窗口。`updates run` 与定时任务执行同一策略。窗口内重试十次只计一窗，空唤醒不计，`updates check` 失败也不增加窗口。若每三天才尝试一次，三个失败窗口不一定是连续三个自然日。模型刷新失败按 `updates.models.interval_days` 重试，更长的限流时间优先。
+
+第三个失败窗口触发一次。`notify: true` 时，在下一次载入新版交互 Shell 或交互执行 `doctor`、`updates status`、`plan` 时显示一次。恢复后自动解除，不再弹出旧故障。安装失败后只查到“有新版本”不算恢复。`updates notices` 可查看最近 64 条本地事件（含恢复），不消耗提醒；不发邮件。**旧配置的 `notify: false` 会保留**，如需交互提醒请改为 `true`。状态仍可用 `updates status --json` 读取 `failed_windows`、`alert_active`、`failure_code`、`last_recovery`。`consecutive_failures` 是尝试数，升级前的重试次数不折算成窗口。
+
+“上次定时触发”可能显示空闲，另看“最近实际维护”。损坏的配置会阻断全部任务，单独记录 `E_UPDATE_CONFIG_INVALID`，不等待三个窗口。此时 `updates status --json` 仍输出已保存的诊断并返回非零值。调度器本身没有运行时不会产生新的失败事件；请检查 `doctor` 中的登记与最近触发时间。
 
 历史默认显示全部事件。`--scope current` 筛选当前节点和配置，`--host 当前主机名` 可查看某台节点的所有配置。PowerShell 对应 `-HistoryScope current -HistoryHost current`。新记录包含可读主机和配置路径；旧事件能匹配当前配置的会参与筛选。损坏的历史项只向标准错误报告文件名，其他有效事件仍可读取。

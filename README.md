@@ -2,7 +2,9 @@
 
 [English](README.en.md) · [GitHub](https://github.com/zhangyehao/envpilot) · [Gitee](https://gitee.com/zhangyehao0422/envpilot)
 
-为工作站、HPC 和远程 SSH 环境安装、配置和维护用户态工具。一个 YAML 管理安装、Shell 接入、代理、Codex 运行环境与定时更新；保留原 profile、认证和会话。
+在没有管理员权限的 SSH 服务器、共享 home 的 HPC 集群或个人工作站，用一个 YAML 安装和维护自己的开发工具、代理与 Codex 远程服务。适合经常换机器、需要夜间维护或想保留原 Shell 配置的人。系统补丁仍由管理员负责，项目依赖仍由各自的环境和锁文件管理。
+
+**[用户手册：从选型到日常维护](docs/USER-GUIDE.zh-CN.md)** · [现场排障：为什么没更新、模型不全或环境受限](docs/FIELD-CHECKS.zh-CN.md) · [带注释的完整配置](examples/config.example.zh-CN.yaml)
 
 ## 快速开始与更新
 
@@ -13,8 +15,11 @@ git clone https://github.com/zhangyehao/envpilot.git "$HOME/envpilot"
 cd "$HOME/envpilot"
 bash envpilot.sh setup-command
 export PATH="$PATH:$HOME/.local/bin"
+type -a envpilot
+envpilot version
 envpilot init --lang zh-CN
 envpilot config edit
+envpilot config validate
 envpilot plan
 envpilot apply
 ```
@@ -32,50 +37,53 @@ Windows PowerShell，在源码或平台包目录执行：
 ```powershell
 .\envpilot.ps1 setup-command
 $env:PATH += ';' + (Join-Path $HOME '.local/bin')
+Get-Command envpilot -All
+envpilot version
 envpilot init -Lang zh-CN
 envpilot config edit
+envpilot config validate
 envpilot plan
 envpilot apply
 ```
 
 ### 更新已有安装
 
-**0.6.0** 可恢复损坏的主配置、续跑原安装步骤，并在夜间识别 Codex 节点上的旧服务。先运行 `envpilot self-update` 和 `envpilot version`；用 `envpilot doctor` 查看尚未恢复的故障，用 `envpilot preflight network` 检查定时任务的网络路径。相同的 Mihomo 订阅会保留当前连接。新建 Codex 配置使用 512000 个上下文 token，达到 450000 个 token 时触发自动压缩。[更新与恢复](docs/UPGRADE.zh-CN.md) · [完整配置](examples/config.example.zh-CN.yaml)
-
-**0.5.1** 在受管 Git 构建前探测本机工具链，独立 Python 解压前校验下载文件的 SHA-256。在 Linux/macOS 维护节点运行 `envpilot preflight git` 和 `envpilot preflight python` 检查安装条件。已有 Anaconda 开发库的旧集群可配置 `git.dependency_prefix: ~/anaconda3`。[Git 和 Python](docs/GIT-PYTHON.zh-CN.md)
-
-**0.5.0** 将自动维护放进 `envpilot doctor`。升级时会为已有主配置补上新增字段、默认值和说明，保留已有值和注释。升级后打开新终端，可用 Tab 补全命令，例如输入 `envpilot codex mo` 后按 Tab 得到 `models`。
-
-**0.4.0 及以上：**
+**0.4.0 及以上**用 `self-update` 更新 EnvPilot 本身、配置工具和管理脚本。先看实际命令和登记目录，尤其是同一台机器上既有 Git 仓库又有解压包时：
 
 ```bash
-envpilot self-update                 # 更新 envpilot、配置工具和管理脚本
+type -a envpilot                     # Bash；PowerShell 用 Get-Command envpilot -All
+cat "$HOME/.config/envpilot/command-root"  # Bash 入口登记的目录
+envpilot self-update
 envpilot version
-envpilot update codex                # 更新组件，也可换成 git、mihomo 等
-envpilot codex remote status
+envpilot config validate
+envpilot doctor
+envpilot updates check               # 立即查询版本，不安装组件
+envpilot updates status
 ```
 
-`envpilot codex remote status` 可对照上次检查到的上游稳定版、持久安装、节点运行副本以及控制 socket 握手返回的版本。更新遇到正在执行的任务或无法确认空闲时，会把切换延后。用 `envpilot codex models refresh` 获取当前供应商、CLI 内置及运行服务的目录，再用 `envpilot codex models status` 查看各自的结果和最近成功时间。
+Git 安装从登记仓库的 `origin` 获取稳定标签；只更新另一份 `~/envpilot` 不会切换命令入口。平台包按 `install.release_source` 获取并校验 SHA-256 后切换版本目录。若旧版 Git 不支持 `-C`、工作区有修改或仓库分叉，按[升级与恢复](docs/UPGRADE.zh-CN.md)选择兼容 Git 或另建版本目录，不要强制重置。
+
+**升级到 0.7.0 后**，检查旧配置中的 `updates.notify`。已有 `false` 会保留；需要连续失败提醒请改为 `true`。打开新终端可用 Tab 补全，例如 `envpilot codex mo` 后按 Tab。若仍显示旧版，按[现场排障](docs/FIELD-CHECKS.zh-CN.md)核对入口、更新来源、网络和定时记录。
+
+单独更新组件用 `envpilot update codex`（也可换成 `git`、`mihomo` 等）。`envpilot codex remote status` 对照上次检查到的上游稳定版、持久安装、节点运行副本和服务握手版本。`envpilot codex remote verify` 核验当前连接，`envpilot codex remote reconcile` 尝试切换旧实例，任务活跃或无法确认空闲时延后。模型列表另用 `envpilot codex models refresh` 和 `envpilot codex models status --json` 查看供应商、CLI 内置和远程目录各自的最近成功时间。[模型授权与错误码](docs/CODEX.zh-CN.md)
 
 **0.3.0** 没有 `self-update`，先运行一次升级桥接脚本。它检查源码修改/分叉、备份旧文件、拉取稳定标签并迁移配置，不强制重置仓库：
 
 ```bash
-curl -fL --retry 3 https://raw.githubusercontent.com/zhangyehao/envpilot/main/scripts/upgrade.sh -o /tmp/envpilot-upgrade.sh
-bash /tmp/envpilot-upgrade.sh "$HOME/envpilot"
+curl -fL --retry 3 https://raw.githubusercontent.com/zhangyehao/envpilot/v0.7.0/scripts/upgrade.sh -o "$HOME/envpilot-upgrade.sh" &&
+  bash "$HOME/envpilot-upgrade.sh" "$HOME/envpilot"
 export PATH="$PATH:$HOME/.local/bin"
 envpilot version
 ```
 
-也可以手动更新已有源码，**拉取成功后**再登记入口：
+也可以手动跟随 `main`。仅当下面的路径是要用的干净 `main` 工作区时执行，**拉取成功后**再登记入口：
 
 ```bash
-cd "$HOME/envpilot" && git pull --ff-only origin main
-bash envpilot.sh setup-command
-envpilot apply-shell
-envpilot codex remote enable         # 仅已使用 Codex 远程服务时需要
+cd "$HOME/envpilot" && git pull --ff-only origin main &&
+  bash envpilot.sh setup-command && envpilot apply-shell
 ```
 
-Git 自更新要求工作区干净、可快进至稳定标签；平台包自更新校验 SHA-256，并切换到新版本目录。[升级与恢复](docs/UPGRADE.zh-CN.md) 包含完整平台包命令和恢复方法。
+若原来使用 Codex 远程服务，再执行 `envpilot codex remote enable`。[升级与恢复](docs/UPGRADE.zh-CN.md) 包含 Gitee、离线平台包和恢复命令。
 
 ### 更新代理订阅与选择节点
 
@@ -105,34 +113,41 @@ mihomo:
 
 首次运行 `envpilot init` 时选择「仅检查」或「夜间安装」。脚本中可显式运行 `envpilot init --policy check --non-interactive` 或将 `check` 换为 `nightly`。默认每 3 天检查，安装窗口为本机时间 03:00–05:00。**选择策略后，还要在负责维护的服务器上执行一次 `envpilot updates enable` 登记定时任务。**
 
-例如，要在共享 home 的 `login02` 上每天检查并更新 Codex、每 3 天夜间刷新订阅，而 Conda 和 Mamba 只提示，编辑主配置里已有的对应字段：
+例如，允许 EnvPilot 自更新，每天检查并在夜间更新 Codex，每 3 天夜间刷新订阅，Conda 和 Mamba 只检查。合并下列设置到已有的 `updates` 段：
 
 ```yaml
 updates:
-  maintenance_host: login02  # 替换为自己的维护节点；单机可以留空
+  enabled: true
+  maintenance_host: ""  # 共享 home 填写维护节点名，例如 login02
+  notify: true
+  alert_after_windows: 3
+  envpilot: true
   interval_days: 3
   auto_apply: false
   window_start: "03:00"
   window_end: "05:00"
   timezone: Asia/Shanghai
   policies:
+    envpilot: {auto_apply: true}
     codex: {interval_days: 1, auto_apply: true}
+    conda: {auto_apply: false}
+    mamba: {auto_apply: false}
   subscription: {enabled: true, interval_days: 3}
   models: {enabled: true, interval_days: 3}
 ```
 
-`updates.subscription.enabled` 默认关闭。开启后，envpilot 在 Mihomo 的维护窗口内使用已保存的订阅引用刷新。替换成功可能重启代理，下载或校验失败时保留原订阅。组件策略中填 `null` 表示继承全局设置。
+`updates.envpilot: true` 把自身纳入检查。是否自动安装再看对应的 `auto_apply`，`null` 继承全局值。`updates.subscription.enabled` 默认关闭；示例显式开启，需先保存订阅引用。订阅改变时可能重启代理，下载或校验失败时保留原订阅。模型检查按独立间隔运行，限流时可能更晚。
 
 ```bash
 envpilot config validate
 envpilot updates enable
 envpilot doctor                      # 策略、真实登记、上次触发、各组件成功时间和窗口
-envpilot updates check               # 立即检查
-envpilot updates history             # 最近 30 天的更新
+envpilot updates notices             # 告警与恢复记录
+envpilot updates history --days 30   # 最近 30 天的安装和更新，不含单纯检查
 envpilot updates history --days 90 --component codex
 ```
 
-手动更新可执行 `envpilot update COMPONENT`。禁用已登记的定时任务用 `envpilot updates disable`。[更新机制与历史](docs/UPDATES.zh-CN.md)
+**连续失败提醒**：新配置默认同一组件连续 3 个实际维护窗口失败时，在下次启动已接入的交互 Shell 或交互运行 `doctor`、`updates status`、`plan` 时提醒一次。以维护窗口开始时间为每日分界，同窗重试只计一次，手动 `updates check` 不加次数。兼容性保护 `blocked` 和任务活跃 `deferred` 均不新增失败窗口。恢复后自动解除，正常成功静默。调度器没运行时无法计数；若最近一次触发显示空闲，请同时查看最近实际维护时间。注销任务用 `envpilot updates disable`。[更新机制与历史](docs/UPDATES.zh-CN.md)
 
 ## 配置文件说明
 
@@ -153,7 +168,7 @@ shell:
   prefer_managed: [git, python]
 ```
 
-若尚未安装受管版本，设置此项后执行 `envpilot install git` 和 `envpilot install python`。即使系统版本可用，也会在用户目录安装独立版本；不替换系统文件。定时更新不会主动安装缺失的组件。Windows 的 Git/Python 仍由原包管理器维护。
+先执行 `envpilot preflight git` 和 `envpilot preflight python` 检查主机条件。使用 Anaconda 开发库的旧集群可设置 `git.dependency_prefix: ~/anaconda3`。若尚未安装受管版本，设置后执行 `envpilot install git` 和 `envpilot install python`。即使系统版本可用，也会在用户目录安装独立版本；不替换系统文件。定时更新不会主动安装缺失的组件。Windows 的 Git/Python 仍由原包管理器维护。
 
 ```bash
 envpilot apply-shell
@@ -178,15 +193,16 @@ command -v python3
 | 安装 / 更新组件 | `envpilot install COMPONENT`；`envpilot update COMPONENT` |
 | 更新 envpilot 自身 | `envpilot self-update` |
 | 检查 / 运行到期策略 | `envpilot updates check`；`envpilot updates run` |
-| 定时任务 / 状态 / 历史 | `envpilot updates enable/disable/status/history` |
+| 定时任务 / 状态 / 历史 / 告警 | `envpilot updates enable/disable/status/history/notices` |
+| 维护条件与网络 | `envpilot preflight git/python/network` |
 | 查看 / 补齐新增配置 | `envpilot config migrate --preview`、`envpilot config migrate --yes` |
 | 检查主机 / 搬迁偏好 | `envpilot preflight`、`envpilot config export --portable` |
 | 模型目录 | `envpilot codex models status`、`envpilot codex models refresh` |
 | Tab 补全脚本 | `envpilot completion bash`（也支持 zsh、powershell） |
 | Shell 接入 / 移除 | `envpilot apply-shell`；`envpilot shell remove` |
 | 独立子进程环境 | `envpilot run -- COMMAND ...` |
-| 诊断 / 快照 / 恢复 | `envpilot doctor`；`envpilot snapshot`；`envpilot restore` |
-| Codex 服务 | `envpilot codex remote status/enable/verify/restart/stop` |
+| 诊断 / 快照 / 恢复 | `envpilot doctor`；`envpilot snapshot`；`envpilot restore --preview`；`envpilot restore` |
+| Codex 服务 | `envpilot codex remote status/enable/verify/reconcile/restart/stop` |
 | 代理服务 / 订阅 | `envpilot mihomo start/stop/restart/status/ports/update-subscription` |
 | 代理节点 | `envpilot mihomo nodes/select/test` |
 | 中断安装 / 状态重置 | `envpilot resume`；`envpilot reset`（不卸载） |

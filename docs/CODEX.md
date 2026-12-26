@@ -78,4 +78,22 @@ Scheduled Codex checks also detect upgrades made by an external installer. When 
 
 Refresh reads the default provider selected by `$CODEX_HOME/config.toml` and requests model IDs from its `base_url/models`. It also runs `codex debug models --bundled` and pages the selected app-server's `model/list` with hidden entries included. Each source records its own status and last successful observation. A failed check retains the last successful list. A repeat observation with the same results is silent. Status reads the saved observation for this host and Codex home. A provider may list an ID before the CLI offers matching metadata. The control socket column shows the actual service catalog when Desktop uses a different launch profile. Configure scheduled checks under `updates.models`. No model catalog override is created.
 
+### Manual access works but scheduled model checks fail
+
+Since 0.7.0, a provider selected by the default `profile` in `config.toml` takes precedence over the top-level `model_provider`. Run `envpilot codex models refresh`, then `envpilot codex models status --json` (`-Json` for the PowerShell entry point). Compare `checked_at` with each source's `status` and `last_success`. After a failure the IDs describe the last successful check. Repeated failures still return exit code 4 from `refresh`, even when silent.
+
+| Provider status | Next step |
+| --- | --- |
+| `credential_unavailable` / `credential_unreadable` | Check the variable named by `env_key` under `[model_providers.ID]`. Cron may lack interactive shell variables. Use an assignment in `secrets.file` (default `~/.config/secrets/api.env`; on Unix, user-owned with mode `600` or `400`). Global `shell.load_secrets` is unnecessary. |
+| `provider_auth_endpoint_mismatch` | A custom provider has `requires_openai_auth = true` but no `env_key`. Verify the destination. Set `env_key` explicitly or match EnvPilot's `codex.base_url` to the provider's exact `base_url`, including path and trailing slash. No default key is sent before this check passes. |
+| `http_401` / `http_403` | For 401, check the selected API key. For 403, check account access to `/models`. Chat and catalog endpoints can have different permissions. |
+| `http_429` | Wait for the provider's rate limit to reset. Check `retry_at` when available. |
+| `chatgpt_session_only` / `provider_auth_unsupported` | ChatGPT-only sessions skip the default OpenAI API-key lookup. External credential helpers are not executed. Check the bundled catalog and `model/list` independently. |
+
+An explicit `env_key` takes precedence. For `OPENAI_API_KEY`, `codex.api_key.file` selects a protected key-only file, or `codex.api_key.env` names a variable. Variable lookup checks the process environment, then `secrets.file`. Only the default variable can fall back to the dedicated API key in `$CODEX_HOME/auth.json`. EnvPilot never forwards ChatGPT session tokens, follows provider redirects or saves keys in the model cache. Providers without authentication settings receive anonymous requests.
+
+### The persistent CLI is newer than the running service
+
+On the connected node, run `envpilot codex remote status` and `envpilot codex remote verify`. When they show a mismatch, run `envpilot codex remote reconcile`, then verify again after the idle switch. Since 0.7.0, when cron cannot find `ss` or an older `ps` truncates the command line, Linux can check the actual arguments, owner, Codex home and listening socket through `/proc`. If process information is restricted and ownership remains uncertain, EnvPilot preserves the existing process.
+
 Remote status displays the last checked upstream stable version, persistent CLI, local generation and control socket handshake version. Run `envpilot updates check` to populate the upstream observation. With a running instance, verify checks the complete runtime, serving executable identity and handshake. Before switching a running service after an update, envpilot prepares a verified generation and inspects each loaded thread's status. Active tasks and unknown activity defer the switch (exit 75). The scheduler retries in the configured installation window. Use reconcile to retry a pending switch. A failed switch attempts to restore and handshake the previous working generation and still reports an update failure. An explicit remote restart or repair requests an immediate restart. Codex reports a point-in-time activity snapshot and a new turn can race the switch.

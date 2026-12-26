@@ -2,6 +2,54 @@
 
 [简体中文](UPGRADE.zh-CN.md)
 
+## Getting an older updater to 0.7.0
+
+Run as the original account on the scheduler host. Keep passing the original `--config PATH` if you use a custom file. Source installs read stable tags from their checkout's `origin`. Packages use `install.release_source`. Start with the registered command in either case:
+
+```bash
+envpilot version
+envpilot self-update
+```
+
+**0.4.7 or another older updater reports `unknown option: -C` or `--sort` under cron**: a login shell and cron may find different Git executables. The old updater needs these options before it can fetch the fix. Check the managed executable, then prepend its directory for this invocation only. Replace `$HOME/software` with your actual `install.prefix` if different.
+
+```bash
+"$HOME/software/git/current/bin/git" --version &&
+  PATH="$HOME/software/git/current/bin:$PATH" "$HOME/.local/bin/envpilot" self-update
+```
+
+Without a working modern Git, follow “Update an existing source checkout” below to fast-forward manually, then run `bash envpilot.sh apply-shell`. If the repository is unreachable, download the package for the server's architecture and its checksum file on a connected host, transfer both and resume at the verification step below. `E_UPDATE_DIRTY`, `E_UPDATE_DIVERGED` and `E_UPDATE_RELEASE` indicate local edits, a checkout that cannot fast-forward, or a tag/`VERSION` problem respectively. Inspect `git status` and `git log -1`; avoid force-resetting or replacing tags.
+
+**0.3.0 has no `self-update`**. Download the new bridge outside the existing Git checkout and pass its path as the argument. For Gitee, use `https://gitee.com/zhangyehao0422/envpilot/raw/v0.7.0/scripts/upgrade.sh` and set `ENVPILOT_RELEASE_SOURCE=gitee` for the upgrade. The bridge backs up files before fast-forwarding to the newest stable release on `origin`.
+
+```bash
+curl -fL --retry 3 https://raw.githubusercontent.com/zhangyehao/envpilot/v0.7.0/scripts/upgrade.sh \
+  -o "$HOME/envpilot-upgrade.sh" &&
+  bash "$HOME/envpilot-upgrade.sh" "$HOME/envpilot"
+```
+
+**Verify the result.** A manual pull or the 0.3.0 bridge does not backfill old history.
+
+```bash
+envpilot version
+envpilot config validate
+envpilot doctor
+envpilot updates status
+envpilot updates history --component envpilot
+```
+
+**Enable repeated failure alerts after 0.6.0**: platform upgrades let the old updater finish writing history before the new `envpilot config validate` on the same node fills in missing YAML fields. An explicit `updates.notify: false` is preserved. To receive one alert after a component fails in three consecutive maintenance windows, run `envpilot config edit` and edit the existing `updates` section:
+
+```yaml
+updates:
+  notify: true
+  alert_after_windows: 3
+```
+
+An existing scheduler reads the new configuration on its next run. Retries in a single window count once, and recovery silently clears the alert. This controls local interactive reminders without enabling automatic installation or sending external messages.
+
+From 0.7.0, source updates first try `install.prefix/git/current/bin/git`, then Git on PATH. They no longer require `git -C`, Git version sorting, `.bashrc` changes or scheduler launcher patches. Check the registered configuration path, maintenance host and most recent trigger. Use `envpilot updates enable` only if you want scheduling and it is not already registered. If you added a `BASH_ENV` or PATH workaround, follow [Git and Python](GIT-PYTHON.md) to verify the replacement, then back up the launcher and remove only your temporary workaround.
+
 ## Recovery and resuming installations in 0.6.0
 
 If the main YAML is invalid, use the original user account, configuration directory and custom `--config PATH`, if any.
@@ -18,7 +66,7 @@ Manual `install`, `update` and `apply` operations record their ordered stages. A
 
 When upgrading a 0.5.1 platform package, the previous updater finishes writing the actual result to history first. The next command that loads the new configuration fills in the missing YAML fields. Run `envpilot config validate` to complete this step and `envpilot updates history --component envpilot` to check the version change.
 
-If a **0.5.1 platform installation** using Gitee reports `403 Rate Limit Exceeded`, Gitee has rate-limited your network's anonymous release API requests. Follow “Upgrade using a platform package” below with the Gitee download URL to verify and install 0.6.0, then register the command using your existing configuration. Version 0.6.0 can query the public release page when the API is rate-limited.
+If a **0.5.1 platform installation** using Gitee reports `403 Rate Limit Exceeded`, Gitee has rate-limited your network's anonymous release API requests. Follow “Upgrade using a platform package” below with the Gitee download URL to verify and install the new release, then register the command using your existing configuration. From 0.6.0, the updater can query the public release page when the API is rate-limited.
 
 ## Complete configuration in 0.5.0
 
@@ -82,12 +130,12 @@ Run `bash envpilot.sh ...` inside the checkout, or use `bash "$HOME/envpilot/env
 
 ## Upgrade using a platform package (Linux/macOS)
 
-This downloads the fixed 0.6.0 release for your OS and architecture, verifies SHA-256, and extracts to a new directory. The package includes the configuration helper and leaves the old checkout available:
+This downloads the fixed 0.7.0 release for your OS and architecture, verifies SHA-256, and extracts to a new directory. The package includes the configuration helper and leaves the old checkout available:
 
 ```bash
 (
   set -eu
-  version=0.6.0
+  version=0.7.0
   case "$(uname -s)" in Linux) os=linux ;; Darwin) os=darwin ;; *) echo 'Select a package for your OS'; exit 1 ;; esac
   case "$(uname -m)" in x86_64|amd64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; armv7l) arch=armv7 ;; *) echo 'Unsupported architecture'; exit 1 ;; esac
   asset="envpilot-$version-$os-$arch.tar.gz"
@@ -109,7 +157,7 @@ This downloads the fixed 0.6.0 release for your OS and architecture, verifies SH
 After all commands succeed, enter the extracted directory. If it already exists, inspect its contents instead of overwriting it:
 
 ```bash
-cd "$HOME/.local/share/envpilot/releases/envpilot-0.6.0"
+cd "$HOME/.local/share/envpilot/releases/envpilot-0.7.0"
 ```
 
 ## Register the command and apply configuration

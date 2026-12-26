@@ -8,9 +8,9 @@ mihomo_init_runtime
 
 printf '=== Process ===\n'
 if mihomo_runtime_running; then
-    pgrep -u "${USER:-$(id -un)}" -af "$MIHOMO_RUNTIME_BIN" || true
-    mihomo_pid="$(pgrep -u "${USER:-$(id -un)}" -f "$MIHOMO_RUNTIME_BIN" | head -n 1)"
-    ps -ww -p "$mihomo_pid" -o pid,ppid,stat,lstart,etime,wchan:40,%cpu,%mem,rss,args 2>/dev/null || true
+    mihomo_pid="$(pgrep -u "$(id -u)" -f "$(mihomo_runtime_pattern)" | head -n 1)"
+    printf 'PID: %s\n' "$mihomo_pid"
+    ps -ww -p "$mihomo_pid" -o pid,ppid,stat,lstart,etime,%cpu,%mem,rss,comm 2>/dev/null || true
 else
     printf 'mihomo is not running on this node.\n'
 fi
@@ -44,6 +44,4 @@ else
     printf '\nProxy: FAILED or external network unavailable\n'
 fi
 
-printf '\n=== Recent log ===\n'
-tail -n 30 "$MIHOMO_RUNTIME_LOG" 2>/dev/null ||
-    printf 'runtime log not found: %s\n' "$MIHOMO_RUNTIME_LOG"
+printf '\n=== Runtime log ===\n%s\n' "$MIHOMO_RUNTIME_LOG"

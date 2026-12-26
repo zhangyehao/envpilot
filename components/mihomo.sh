@@ -218,12 +218,16 @@ EOF
 
 ep_mihomo_refresh_scripts()
 {
-    local name target
+    local name target tmp
     for name in mihomo_common.sh start_mihomo.sh stop_mihomo.sh status_mihomo.sh update_mihomo_subscription.sh; do
         target="$(ep_mihomo_script "$name")"
         if [ -f "$ENVPILOT_ROOT/templates/$name" ] && [ -d "$(dirname "$target")" ]; then
-            cp "$ENVPILOT_ROOT/templates/$name" "$target"
-            chmod 755 "$target"
+            if [ -x "$target" ] && cmp -s "$ENVPILOT_ROOT/templates/$name" "$target"; then continue; fi
+            tmp="$(mktemp "$target.XXXXXX")" || return 1
+            if ! cp "$ENVPILOT_ROOT/templates/$name" "$tmp" || ! chmod 755 "$tmp" || ! mv -f "$tmp" "$target"; then
+                rm -f -- "$tmp"
+                return 1
+            fi
         fi
     done
 }
@@ -281,7 +285,7 @@ ep_install_mihomo_data_asset()
     archive="$(mktemp "${TMPDIR:-/tmp}/envpilot-mihomo-data.XXXXXX")"
 
     if [ "$EP_MODE" = "offline" ]; then
-        source="$(ep_find_offline_asset "$name")"
+        source="$(EP_ASSET_PATH='' ep_find_offline_asset "$name")"
     else
         source="$(ep_find_cached_asset "$name" 2>/dev/null || true)"
         if [ -n "$source" ]; then
@@ -469,37 +473,6 @@ ep_mihomo_subscription_file_is_safe()
     esac
 }
 
-ep_mihomo_save_subscription_url()
-{
-    local url="${1:-}" file tmp
-    case "$url" in
-        http://*|https://*) ;;
-        *) ep_die "Invalid Mihomo subscription URL; expected http:// or https://." ;;
-    esac
-    case "$url" in
-        *$'\n'*|*$'\r'*) ep_die "Mihomo subscription URL must be one line." ;;
-    esac
-    file="$(ep_mihomo_subscription_file)"
-    mkdir -p "$(dirname "$file")"
-    chmod 700 "$(dirname "$file")" 2>/dev/null || true
-    tmp="$(mktemp "${file}.tmp.XXXXXX")"
-    printf '%s\n' "$url" > "$tmp"
-    chmod 600 "$tmp" || ep_die "Could not protect Mihomo subscription URL file: $file"
-    if [ -e "$file" ]; then
-        if cmp -s "$file" "$tmp"; then
-            chmod 600 "$file" || ep_die "Could not protect Mihomo subscription URL file: $file"
-            rm -f "$tmp"
-            ep_log "Mihomo subscription URL is already saved at $file (value not displayed)."
-            return 0
-        fi
-        ep_backup_file "$file"
-        chmod 600 "$EP_LAST_BACKUP_FILE" ||
-            ep_die "Could not protect Mihomo subscription URL backup: $EP_LAST_BACKUP_FILE"
-    fi
-    mv "$tmp" "$file"
-    ep_log "Saved Mihomo subscription URL without displaying it: $file"
-}
-
 ep_mihomo_api_healthy()
 {
     local api_port="${1:-$(ep_mihomo_api_port)}"
@@ -550,97 +523,31 @@ ep_mihomo_binary_version()
         }
     fi
 
-    if ep_command_exists timeout; then
-        output="$(timeout -k 1 "$timeout_seconds" "$probe_binary" -v 2>/dev/null || true)"
-    elif ep_command_exists gtimeout; then
-        output="$(gtimeout -k 1 "$timeout_seconds" "$probe_binary" -v 2>/dev/null || true)"
-    elif ep_command_exists perl; then
-        output="$(perl -e '
-            my $seconds = shift @ARGV;
-            alarm $seconds;
-            exec @ARGV;
-            exit 126;
-        ' "$timeout_seconds" "$probe_binary" -v 2>/dev/null || true)"
-    else
-        [ -n "$probe_dir" ] && rm -rf "$probe_dir"
-        return 1
-    fi
+    local rc=0
+    output="$(ep_mihomo_run_bounded_port_probe "$timeout_seconds" "$probe_binary" -v 2>/dev/null)" || rc=$?
     [ -n "$probe_dir" ] && rm -rf "$probe_dir"
-
-    printf '%s\n' "$output" |
-        head -n 1 |
-        sed -nE 's/.*(v[0-9]+\.[0-9]+\.[0-9]+).*/\1/p'
+    [ "$rc" = 0 ] || return 1
+    # A version-like token in a crash message or a prerelease is not a
+    # successful stable version probe. Never print the program's raw output.
+    local stable='^[Mm]ihomo[[:space:]]+(Meta[[:space:]]+)?(v[0-9]+\.[0-9]+\.[0-9]+)([[:space:]]|$)'
+    [[ "${output%%$'\n'*}" =~ $stable ]] || return 1
+    printf '%s\n' "${BASH_REMATCH[2]}"
 }
 
-ep_mihomo_process_pattern()
+ep_mihomo_runtime_pattern()
 {
-    printf '%s' '(^|/)[Mm]ihomo([[:space:]]|$)'
+    local dir
+    dir="$(ep_mihomo_runtime_dir)"
+    printf '^(([^ ]*/)?(ba)?sh )?%s/mihomo -d %s$' "${dir//./[.]}" "${dir//./[.]}"
 }
 
-ep_mihomo_existing_processes()
+ep_mihomo_runtime_pids()
 {
-    local user_name pattern
-    user_name="${USER:-$(id -un 2>/dev/null || true)}"
-    pattern="$(ep_mihomo_process_pattern)"
-    [ -n "$user_name" ] || return 0
-    if ! ep_command_exists pgrep; then
-        return 0
-    fi
-    pgrep -u "$user_name" -af "$pattern" 2>/dev/null || true
-}
-
-ep_mihomo_processes_are_managed()
-{
-    local processes="$1"
-    local managed_bin runtime_bin line pid exe
-
-    [ -n "$processes" ] || return 1
-    managed_bin="$(ep_mihomo_bin)"
-    runtime_bin="$(ep_mihomo_runtime_bin)"
-    while IFS= read -r line; do
-        [ -n "$line" ] || continue
-        pid="$(printf '%s\n' "$line" | awk '{print $1}')"
-        exe=""
-        if [ -n "$pid" ] && [ -e "/proc/$pid/exe" ] && ep_command_exists readlink; then
-            exe="$(readlink -f "/proc/$pid/exe" 2>/dev/null || true)"
-        fi
-        if [ -n "$exe" ]; then
-            case "$exe" in
-                "$managed_bin"|"$runtime_bin") ;;
-                *) return 1 ;;
-            esac
-        else
-            case "$line" in
-                *"$managed_bin"*|*"$runtime_bin"*) ;;
-                *) return 1 ;;
-            esac
-        fi
-    done <<EOF
-$processes
-EOF
-    return 0
-}
-
-ep_mihomo_existing_process_versions()
-{
-    local processes="$1"
-    local line pid exe version
-    while IFS= read -r line; do
-        [ -n "$line" ] || continue
-        pid="$(printf '%s\n' "$line" | awk '{print $1}')"
-        exe=""
-        if [ -n "$pid" ] && [ -e "/proc/$pid/exe" ] && ep_command_exists readlink; then
-            exe="$(readlink -f "/proc/$pid/exe" 2>/dev/null || true)"
-        fi
-        if [ -n "$exe" ] && [ -x "$exe" ]; then
-            version="$(ep_mihomo_binary_version "$exe" 2>/dev/null || true)"
-        else
-            version="unknown"
-        fi
-        printf 'pid=%s version=%s\n' "$pid" "${version:-unknown}"
-    done <<EOF
-$processes
-EOF
+    # A single exact command for this user/node. Never run, record argv for,
+    # or signal another user's manually managed proxy.
+    local rc=0
+    pgrep -u "$(id -u)" -f "$(ep_mihomo_runtime_pattern)" 2>/dev/null || rc=$?
+    [ "$rc" -le 1 ]
 }
 
 ep_mihomo_port_state()
@@ -649,25 +556,6 @@ ep_mihomo_port_state()
         printf 'true'
     else
         printf 'false'
-    fi
-}
-
-ep_mihomo_clear_proxy_environment()
-{
-    local was_set=false
-    [ -n "${http_proxy:-}" ] && was_set=true
-    [ -n "${https_proxy:-}" ] && was_set=true
-    [ -n "${HTTP_PROXY:-}" ] && was_set=true
-    [ -n "${HTTPS_PROXY:-}" ] && was_set=true
-    [ -n "${all_proxy:-}" ] && was_set=true
-    [ -n "${ALL_PROXY:-}" ] && was_set=true
-    [ -n "${no_proxy:-}" ] && was_set=true
-    [ -n "${NO_PROXY:-}" ] && was_set=true
-    EP_MIHOMO_TAKEOVER_PROXY_ENV_WAS_SET="$was_set"
-    unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY no_proxy NO_PROXY
-    EP_MIHOMO_TAKEOVER_PROXY_ENV_CLEARED=true
-    if [ "$was_set" = true ]; then
-        ep_log "Cleared inherited proxy environment for the takeover; old proxy variables will not be used."
     fi
 }
 
@@ -725,69 +613,12 @@ ep_mihomo_write_takeover_report()
 EOF
     mv "$report.tmp" "$report"
     EP_MIHOMO_TAKEOVER_REPORT_FILE="$report"
-    ep_log "Mihomo takeover report: $report"
+    ep_log "Mihomo installation report: $report"
 }
 
-ep_mihomo_stop_existing_processes()
-{
-    local processes remaining user_name pattern count
-    user_name="${USER:-$(id -un 2>/dev/null || true)}"
-    pattern="$(ep_mihomo_process_pattern)"
-    processes="${EP_MIHOMO_TAKEOVER_EXISTING_PROCESSES:-$(ep_mihomo_existing_processes)}"
-    if [ -z "$processes" ]; then
-        EP_MIHOMO_TAKEOVER_EXISTING_STOPPED=true
-        EP_MIHOMO_TAKEOVER_STOP_SIGNALS=none
-        ep_log "No existing user-owned Mihomo process found."
-        return 0
-    fi
-    EP_MIHOMO_TAKEOVER_EXISTING_DETECTED=true
-    if [ "${EP_MIHOMO_TAKEOVER_EXISTING_MANAGED:-false}" = true ]; then
-        ep_log "Stopping the existing envpilot-managed Mihomo runtime before update:"
-        printf '%s\n' "$processes" | sed 's/^/[INFO]   /'
-    else
-        ep_warn "Existing user-owned Mihomo process(es) detected; they will be stopped before envpilot takeover:"
-        printf '%s\n' "$processes" | sed 's/^/[WARN]   /' >&2
-    fi
-    if ! ep_command_exists pkill; then
-        EP_MIHOMO_TAKEOVER_EXISTING_STOPPED=false
-        EP_MIHOMO_TAKEOVER_STOP_SIGNALS=unavailable
-        ep_mihomo_write_takeover_report stop_failed
-        ep_die "pkill is required to stop existing Mihomo processes safely."
-    fi
-    ep_log "Sending SIGTERM to existing Mihomo process(es) and waiting ${EP_MIHOMO_TAKEOVER_WAIT_SECONDS:-5}s."
-    pkill -TERM -u "$user_name" -f "$pattern" 2>/dev/null || true
-    EP_MIHOMO_TAKEOVER_STOP_SIGNALS=TERM
-    count=0
-    while [ "$count" -lt "${EP_MIHOMO_TAKEOVER_WAIT_SECONDS:-5}" ]; do
-        remaining="$(ep_mihomo_existing_processes)"
-        [ -z "$remaining" ] && break
-        sleep 1
-        count=$((count + 1))
-    done
-    remaining="$(ep_mihomo_existing_processes)"
-    if [ -n "$remaining" ]; then
-        ep_warn "Some Mihomo process(es) did not stop after SIGTERM; sending SIGKILL."
-        pkill -KILL -u "$user_name" -f "$pattern" 2>/dev/null || true
-        EP_MIHOMO_TAKEOVER_STOP_SIGNALS=TERM,KILL
-        sleep 1
-        remaining="$(ep_mihomo_existing_processes)"
-    fi
-    if [ -n "$remaining" ]; then
-        EP_MIHOMO_TAKEOVER_EXISTING_STOPPED=false
-        ep_mihomo_write_takeover_report stop_failed
-        ep_die "Could not stop all existing user-owned Mihomo processes."
-    fi
-    EP_MIHOMO_TAKEOVER_EXISTING_STOPPED=true
-    ep_log "Existing Mihomo process(es) stopped."
-}
 ep_mihomo_runtime_running()
 {
-    local runtime_bin user_name
-    runtime_bin="$(ep_mihomo_runtime_bin)"
-    user_name="${USER:-$(id -un 2>/dev/null || true)}"
-    [ -n "$user_name" ] || return 1
-    local dir="${runtime_bin%/*}"
-    pgrep -u "$(id -u)" -f "^(([^ ]*/)?(ba)?sh )?${runtime_bin//./[.]} -d ${dir//./[.]}$" >/dev/null 2>&1
+    [ -n "$(ep_mihomo_runtime_pids)" ]
 }
 
 ep_cleanup_mihomo_runtime()
@@ -1024,14 +855,25 @@ ep_mihomo_finish_transaction()
     set +e
     if [ "$rollback" = 1 ]; then
         rc=1
+        if [ "$starting" = 1 ] && ep_mihomo_runtime_running; then
+            ENVPILOT_MIHOMO_SKIP_SELECTION_SAVE=1 ep_stop_mihomo || keep=1
+        fi
         if [ "$replaced" = 1 ]; then
-            if [ "$stopped" = 1 ]; then ENVPILOT_MIHOMO_SKIP_SELECTION_SAVE=1 ep_stop_mihomo; fi
             mv -f "$stage/previous" "$bin" || keep=1
         fi
-        if [ "$stopped" = 1 ] && ! ep_mihomo_runtime_running; then
-            MIHOMO_PROXY_PORT="$proxy_port" MIHOMO_API_PORT="$api_port" "$(ep_mihomo_script start_mihomo.sh)" --restore-config "$work/runtime.yaml" || keep=1
+        if [ "$stopped" = 1 ]; then
+            if ! ep_mihomo_runtime_running; then
+                # A different node may have changed the persistent package.
+                # Restore this node's actual working pair, not the shared copy.
+                MIHOMO_PROXY_PORT="$proxy_port" MIHOMO_API_PORT="$api_port" "$(ep_mihomo_script start_mihomo.sh)" \
+                    --restore-config "$work/runtime.yaml" "$work/runtime.mihomo" || keep=1
+            fi
+            ep_core mihomo --format text -- health >/dev/null || keep=1
+            cmp -s "$work/runtime.mihomo" "$(ep_mihomo_runtime_bin)" || keep=1
+            cmp -s "$work/runtime.yaml" "$(ep_mihomo_runtime_dir)/config.yaml" || keep=1
         fi
         if [ "$keep" = 1 ]; then
+            ep_mihomo_write_takeover_report rollback_failed
             ep_warn "E_MIHOMO_ROLLBACK: $stage $work"
             exit 1
         fi
@@ -1048,8 +890,8 @@ ep_install_mihomo()
 (
     ep_require_unix_runtime
     local bin install_dir config_dir asset_regex offline_pattern archive source version
-    local proxy_port api_port subscription source_version binary_before_version binary_action disabled_config
-    local config_before_present report_action
+    local proxy_port api_port subscription source_version binary_before_version binary_action
+    local config_before_present report_action subscription_configured=0
     bin="$(ep_mihomo_bin)"
     install_dir="$(dirname "$bin")"
     config_dir="$HOME/.config/mihomo"
@@ -1057,7 +899,7 @@ ep_install_mihomo()
     [ -f "$config_dir/config.yaml" ] && config_before_present=true
     asset_regex="$(ep_mihomo_asset_regex)"
     offline_pattern="$(ep_mihomo_offline_pattern)"
-    local work stage expected="" release rollback=0 stopped=0 replaced=0
+    local work stage expected="" release rollback=0 stopped=0 replaced=0 starting=0
     mkdir -p "$install_dir"
     work="$(mktemp -d /tmp/envpilot-mihomo-stage.XXXXXXXX)" || return 1
     stage="$(mktemp -d "$install_dir/.upgrade.XXXXXXXX")" || { rmdir "$work"; return 1; }
@@ -1093,36 +935,26 @@ EOF
     ep_log "Offline asset pattern: $offline_pattern"
     ep_log "Port policy: preserve explicit or persisted values; otherwise scan upward from proxy=42290 and API=60290, preferring nc when available."
     if [ "$EP_UPGRADE" != 1 ]; then ep_log "Prepare a Clash/Mihomo subscription or import a local configuration later."; fi
-    EP_MIHOMO_TAKEOVER_EXISTING_PROCESSES="$(ep_mihomo_existing_processes)"
-    EP_MIHOMO_TAKEOVER_EXISTING_PROCESS_VERSIONS="$(ep_mihomo_existing_process_versions "$EP_MIHOMO_TAKEOVER_EXISTING_PROCESSES")"
-    if ep_mihomo_processes_are_managed "$EP_MIHOMO_TAKEOVER_EXISTING_PROCESSES"; then
+    EP_MIHOMO_TAKEOVER_EXISTING_PROCESSES="$(ep_mihomo_runtime_pids)" || ep_die 'E_MIHOMO_PROCESS: pgrep'
+    if [ -n "$EP_MIHOMO_TAKEOVER_EXISTING_PROCESSES" ]; then
+        [[ "$EP_MIHOMO_TAKEOVER_EXISTING_PROCESSES" =~ ^[0-9]+$ ]] || ep_die 'E_MIHOMO_PROCESS: ambiguous runtime'
+        EP_MIHOMO_TAKEOVER_EXISTING_DETECTED=true
         EP_MIHOMO_TAKEOVER_EXISTING_MANAGED=true
         EP_MIHOMO_TAKEOVER_MANAGED_RUNTIME_WAS_RUNNING=true
     fi
+    if [ ! -x "$bin" ]; then
+        if [ "$EP_UPGRADE" = 1 ] || [ "$EP_MIHOMO_TAKEOVER_EXISTING_DETECTED" = true ] ||
+            pgrep -u "$(id -u)" -x '[Mm]ihomo' >/dev/null 2>&1; then
+            ep_die 'E_MIHOMO_UNMANAGED: no managed binary; stop any external proxy with its original manager, then run envpilot install mihomo'
+        fi
+    fi
     EP_MIHOMO_TAKEOVER_BEFORE_PROXY_LISTENING="$(ep_mihomo_port_state "$proxy_port")"
     EP_MIHOMO_TAKEOVER_BEFORE_API_LISTENING="$(ep_mihomo_port_state "$api_port")"
+    binary_before_version=""
     if [ -x "$bin" ]; then
-        ep_log "Checking the existing target version from a bounded node-local probe."
+        binary_before_version="$(ep_mihomo_binary_version "$bin")" || ep_die 'E_MIHOMO_VERSION: cannot verify installed Mihomo; existing service unchanged'
     fi
-    binary_before_version="$(ep_mihomo_binary_version "$bin" 2>/dev/null || true)"
     EP_MIHOMO_TAKEOVER_BINARY_BEFORE_VERSION="$binary_before_version"
-
-    if [ -n "$EP_MIHOMO_TAKEOVER_EXISTING_PROCESSES" ]; then
-        EP_MIHOMO_TAKEOVER_EXISTING_DETECTED=true
-        if [ "$EP_MIHOMO_TAKEOVER_EXISTING_MANAGED" = true ]; then
-            ep_log "Existing envpilot-managed Mihomo process(es) found; configuration and running state will be preserved."
-            printf '%s\n' "$EP_MIHOMO_TAKEOVER_EXISTING_PROCESSES" | sed 's/^/[INFO]   /'
-        else
-            ep_warn "External Mihomo process(es) found; envpilot will take them over after confirmation:"
-            printf '%s\n' "$EP_MIHOMO_TAKEOVER_EXISTING_PROCESSES" | sed 's/^/[WARN]   /' >&2
-        fi
-        if [ -n "$EP_MIHOMO_TAKEOVER_EXISTING_PROCESS_VERSIONS" ]; then
-            ep_log "Existing Mihomo executable versions:"
-            printf '%s\n' "$EP_MIHOMO_TAKEOVER_EXISTING_PROCESS_VERSIONS" | sed 's/^/[INFO]   /'
-        fi
-    else
-        ep_log "No existing user-owned Mihomo process detected."
-    fi
     if [ -n "$binary_before_version" ]; then
         ep_log "Existing envpilot target binary: $bin ($binary_before_version)"
     else
@@ -1142,15 +974,15 @@ EOF
     if [ -n "$source" ]; then
         ep_log "Candidate source: $source"
     fi
-    ep_log "Target ports after takeover: proxy=127.0.0.1:$proxy_port API=127.0.0.1:$api_port"
-    local prompt="Take over Mihomo and install/update the envpilot-managed binary?"
-    if [ "$EP_UPGRADE" = 1 ] && [ -x "$bin" ]; then
+    ep_log "Target ports: proxy=127.0.0.1:$proxy_port API=127.0.0.1:$api_port"
+    local prompt="Install the envpilot-managed Mihomo binary?"
+    if [ -x "$bin" ]; then
         prompt="Update the managed Mihomo binary and preserve its subscription and running state?"
     fi
     if ! ep_confirm "$prompt" "yes"; then
         EP_MIHOMO_TAKEOVER_RESULT=user_declined
         ep_mihomo_write_takeover_report user_declined
-        ep_report_event mihomo skipped "user declined Mihomo takeover" "" "$source" "$bin"
+        ep_report_event mihomo skipped "user declined Mihomo installation" "" "$source" "$bin"
         rm -f "$archive"
         return 0
     fi
@@ -1159,7 +991,7 @@ EOF
         release="$(ep_core mihomo-release -- "$EP_OS" "$EP_ARCH")" || return 1
         read -r source expected <<< "$release"
         [ -n "$expected" ] || ep_die 'E_MIHOMO_ASSET: SHA-256'
-    elif [ -z "${EP_ASSET_PATH:-}" ]; then
+    elif [ "$EP_MODE" != offline ] || [ -z "${EP_ASSET_PATH:-}" ]; then
         expected="$(ep_core mihomo-cached-digest -- "$source")" || return 1
     fi
     source_version="$(ep_mihomo_asset_version "$source")"
@@ -1168,6 +1000,13 @@ EOF
     binary_action=installed-or-updated
     if [ -n "$source_version" ] && [ "$binary_before_version" = "$source_version" ]; then
         binary_action=kept-current
+        if [ "$EP_MIHOMO_TAKEOVER_MANAGED_RUNTIME_WAS_RUNNING" = true ] && ! cmp -s "$bin" "$(ep_mihomo_runtime_bin)"; then
+            # A shared home can already be current while this node still
+            # serves an older executable. Avoid rewriting the shared file.
+            binary_action=refreshed-runtime
+            cp -p "$bin" "$work/mihomo" || return 1
+            ep_core mihomo-validate --source "$work/mihomo" --target "$config_dir/config.yaml" || return 1
+        fi
     else
         if [ -f "$source" ]; then
             cp "$source" "$archive" || return 1
@@ -1182,8 +1021,11 @@ EOF
             *) gzip -dc "$archive" > "$work/mihomo" || ep_die 'E_MIHOMO_ASSET: gzip' ;;
         esac
         chmod 700 "$work/mihomo" || return 1
-        version="$(ep_mihomo_binary_version "$work/mihomo")" || return 1
+        version="$(ep_mihomo_binary_version "$work/mihomo")" || ep_die 'E_MIHOMO_ASSET: version'
         [ -n "$version" ] && [ "${source_version:-$version}" = "$version" ] || ep_die 'E_MIHOMO_ASSET: version'
+        if [ -n "$binary_before_version" ] && ! ep_version_at_least "$version" "$binary_before_version"; then
+            ep_die "E_MIHOMO_DOWNGRADE: $binary_before_version -> $version"
+        fi
         source_version="$version"
         EP_MIHOMO_TAKEOVER_SELECTED_VERSION="$source_version"
         if [ "$config_before_present" = true ]; then
@@ -1194,30 +1036,36 @@ EOF
     fi
     EP_MIHOMO_TAKEOVER_BINARY_ACTION="$binary_action"
     # Recheck after the network transfer; never act on a stale process list.
-    if [ "$(ep_mihomo_existing_processes)" != "$EP_MIHOMO_TAKEOVER_EXISTING_PROCESSES" ]; then
-        ep_die 'E_MIHOMO_PROCESS_CHANGED: retry later'
-    fi
-    if [ "$EP_UPGRADE" = 1 ] && [ -x "$bin" ]; then
+    local pids
+    pids="$(ep_mihomo_runtime_pids)" || ep_die 'E_MIHOMO_PROCESS: pgrep'
+    [ "$pids" = "$EP_MIHOMO_TAKEOVER_EXISTING_PROCESSES" ] || ep_die 'E_MIHOMO_PROCESS_CHANGED: retry later'
+    if [ -n "$binary_before_version" ]; then
         MIHOMO_RUNTIME_DIR="$(ep_mihomo_runtime_dir)"
         export MIHOMO_RUNTIME_DIR
         ep_mihomo_refresh_scripts || return 1
         if [ "$binary_action" != kept-current ]; then
-            rollback=1
-            if ep_mihomo_runtime_running; then
+            local previous="$stage/previous"
+            if [ "$binary_action" = refreshed-runtime ]; then previous="$work/mihomo"; fi
+            cmp -s "$bin" "$previous" || ep_die 'E_MIHOMO_PROCESS_CHANGED: binary changed; retry later'
+            if [ -n "$pids" ]; then
                 [ "$config_before_present" = true ] || ep_die 'E_MIHOMO_CONFIG'
                 ep_core mihomo --format text -- health >/dev/null || return 1
-                cp "$(ep_mihomo_runtime_dir)/config.yaml" "$work/runtime.yaml" || return 1
+                cp "$MIHOMO_RUNTIME_DIR/config.yaml" "$work/runtime.yaml" || return 1
+                cp "$MIHOMO_RUNTIME_DIR/mihomo" "$work/runtime.mihomo" || return 1
+                rollback=1
                 stopped=1
                 ep_stop_mihomo || return 1
                 if ep_mihomo_runtime_running; then ep_die 'E_MIHOMO_STOP'; fi
                 EP_MIHOMO_TAKEOVER_EXISTING_STOPPED=true
                 EP_MIHOMO_TAKEOVER_STOP_SIGNALS=TERM
-            elif [ -n "$EP_MIHOMO_TAKEOVER_EXISTING_PROCESSES" ]; then
-                ep_die 'E_MIHOMO_UNMANAGED: refusing to stop an external process'
             fi
-            mv -f "$stage/new" "$bin" || return 1
-            replaced=1
+            rollback=1
+            if [ "$binary_action" != refreshed-runtime ]; then
+                replaced=1
+                mv -f "$stage/new" "$bin" || return 1
+            fi
             if [ "$stopped" = 1 ]; then
+                starting=1
                 ep_start_mihomo || return 1
                 ep_core mihomo --format text -- health >/dev/null || return 1
                 cmp -s "$bin" "$(ep_mihomo_runtime_bin)" || return 1
@@ -1228,25 +1076,26 @@ EOF
         EP_MIHOMO_TAKEOVER_EXISTING_CONFIG_PRESERVED="$config_before_present"
         ep_mihomo_write_takeover_report completed
         ep_state_mark_done mihomo
-        ep_report_event mihomo updated "verified managed Mihomo; preserved subscription and running state" "$source_version" "$source" "$bin"
-        ep_log "Mihomo: ${binary_before_version:-?} -> $source_version ($binary_action)"
+        ep_report_event mihomo "$report_action" "verified managed Mihomo; preserved subscription and running state" "$source_version" "$source" "$bin"
+        ep_log "Mihomo: $binary_before_version -> $source_version ($binary_action)"
         return 0
     fi
-    ep_mihomo_stop_existing_processes
-    ep_mihomo_clear_proxy_environment
+    if [ -e "$bin" ] || [ -L "$bin" ] || pgrep -u "$(id -u)" -x '[Mm]ihomo' >/dev/null 2>&1; then
+        ep_die 'E_MIHOMO_UNMANAGED: existing binary or external service; no takeover performed'
+    fi
     EP_MIHOMO_TAKEOVER_AFTER_PROXY_LISTENING="$(ep_mihomo_port_state "$proxy_port")"
     EP_MIHOMO_TAKEOVER_AFTER_API_LISTENING="$(ep_mihomo_port_state "$api_port")"
     if [ "$EP_MIHOMO_TAKEOVER_AFTER_PROXY_LISTENING" = true ]; then
         EP_MIHOMO_TAKEOVER_RESULT=proxy_port_blocked
         ep_mihomo_write_takeover_report proxy_port_blocked
         rm -f "$archive"
-        ep_die "Target proxy port 127.0.0.1:$proxy_port remains occupied after stopping Mihomo. Choose another MIHOMO_PROXY_PORT."
+        ep_die "Target proxy port 127.0.0.1:$proxy_port is occupied. Choose another MIHOMO_PROXY_PORT."
     fi
     if [ "$EP_MIHOMO_TAKEOVER_AFTER_API_LISTENING" = true ]; then
         EP_MIHOMO_TAKEOVER_RESULT=api_port_blocked
         ep_mihomo_write_takeover_report api_port_blocked
         rm -f "$archive"
-        ep_die "Target API port 127.0.0.1:$api_port remains occupied after stopping Mihomo. Choose another MIHOMO_API_PORT."
+        ep_die "Target API port 127.0.0.1:$api_port is occupied. Choose another MIHOMO_API_PORT."
     fi
 
     EP_MIHOMO_TAKEOVER_RESULT=ports_ready
@@ -1274,77 +1123,29 @@ EOF
     ep_mihomo_refresh_scripts
     ep_install_mihomo_data_assets "$config_dir"
 
-    subscription="${ENVPILOT_MIHOMO_SUBSCRIPTION_URL:-}"
-    if [ -z "$subscription" ] && [ -n "${ENVPILOT_SUBSCRIPTION_ENV:-}" ]; then
-        subscription="$(printenv "$ENVPILOT_SUBSCRIPTION_ENV" 2>/dev/null || true)"
-    fi
-    if [ -z "$subscription" ] && [ -r "${ENVPILOT_SUBSCRIPTION_FILE:-}" ]; then
-        IFS= read -r subscription < "$ENVPILOT_SUBSCRIPTION_FILE" || true
-    fi
-    if [ -z "$subscription" ]; then
-        subscription="$(ep_mihomo_saved_subscription_url 2>/dev/null || true)"
-        [ -z "$subscription" ] || ep_log "Using saved Mihomo subscription URL from $(ep_mihomo_subscription_file) without displaying it."
-    fi
-    if [ -z "$subscription" ] &&
-       [ "$EP_ASSUME_YES" != "1" ] &&
-       { [ "$EP_UPGRADE" != "1" ] || [ "$config_before_present" != true ]; }; then
-        ep_prompt_optional_url subscription "Paste Clash/Mihomo subscription URL"
-    elif [ -z "$subscription" ] && [ "$config_before_present" = true ]; then
-        ep_log "Existing envpilot Mihomo config detected; update will preserve it without requesting the subscription again."
+    # Offline installs never contact the subscription provider. Use the
+    # normal validated import/update command after the installation.
+    if [ "$EP_MODE" != offline ] && [ "$config_before_present" != true ]; then
+        if [ -n "${ENVPILOT_MIHOMO_SUBSCRIPTION_URL:-}${ENVPILOT_SUBSCRIPTION_ENV:-}" ] ||
+            [ -s "${ENVPILOT_SUBSCRIPTION_FILE:-$(ep_mihomo_subscription_file)}" ]; then
+            subscription_configured=1
+        elif [ "$EP_ASSUME_YES" != 1 ] && [ "${EP_NON_INTERACTIVE:-0}" != 1 ]; then
+            ep_prompt_optional_url subscription "Paste Clash/Mihomo subscription URL"
+        fi
     fi
 
-    if [ -n "$subscription" ]; then
-        ep_backup_file "$config_dir/config.yaml"
-        ep_fetch_protected "$subscription" "$config_dir/config.yaml.tmp"
-        mv "$config_dir/config.yaml.tmp" "$config_dir/config.yaml"
-        ep_patch_mihomo_config "$config_dir/config.yaml" "$proxy_port" "$api_port"
-        chmod 600 "$config_dir/config.yaml"
-        ep_mihomo_save_subscription_url "$subscription"
-        ep_log "Wrote Mihomo config: $config_dir/config.yaml"
-        ep_log "Applied local-only ports: proxy=$proxy_port API=$api_port"
+    if [ "$subscription_configured" = 1 ] || [ -n "$subscription" ]; then
+        MIHOMO_PROXY_PORT="$proxy_port" MIHOMO_API_PORT="$api_port" ep_update_mihomo_subscription "$subscription" || return 1
     elif [ "$config_before_present" = true ] && [ -f "$config_dir/config.yaml" ]; then
         EP_MIHOMO_TAKEOVER_EXISTING_CONFIG_PRESERVED=true
         ep_log "Preserved the existing envpilot-managed Mihomo subscription config: $config_dir/config.yaml"
-    elif [ "$EP_MIHOMO_TAKEOVER_EXISTING_DETECTED" = true ] && [ -f "$config_dir/config.yaml" ]; then
-        ep_backup_file "$config_dir/config.yaml"
-        disabled_config="$config_dir/config.yaml.disabled.$(ep_timestamp)"
-        mv "$config_dir/config.yaml" "$disabled_config"
-        EP_MIHOMO_TAKEOVER_PREVIOUS_CONFIG_DISABLED=true
-        ep_warn "Disabled the previous Mihomo config to prevent reuse of the old proxy channel: $disabled_config"
-        ep_warn "Run: mihomo update-subscription '<Clash/Mihomo URL>'"
     else
-        ep_warn "No subscription URL provided; Mihomo binary installed but config.yaml was not written."
-        ep_warn "Later run: mihomo update-subscription '<Clash/Mihomo URL>'"
-    fi
-
-    rm -f "$archive"
-    version="$source_version"
-    if [ -z "$version" ]; then
-        version="$(ep_mihomo_binary_version "$bin" 2>/dev/null || true)"
-    fi
-    if [ "$EP_MIHOMO_TAKEOVER_MANAGED_RUNTIME_WAS_RUNNING" = true ]; then
-        if [ -s "$config_dir/config.yaml" ]; then
-            ep_log "Restoring the envpilot-managed Mihomo runtime that was running before the update."
-            if MIHOMO_PROXY_PORT="$proxy_port" MIHOMO_API_PORT="$api_port" ep_start_mihomo; then
-                EP_MIHOMO_TAKEOVER_MANAGED_RUNTIME_RESTARTED=true
-                ep_log "Restored envpilot-managed Mihomo on proxy port $proxy_port and API port $api_port."
-            else
-                EP_MIHOMO_TAKEOVER_RESULT=restart_failed
-                ep_mihomo_write_takeover_report restart_failed
-                ep_die "Mihomo update completed, but the previous envpilot-managed runtime could not be restarted."
-            fi
-        else
-            ep_warn "Mihomo was previously running, but config.yaml is unavailable; runtime was not restarted."
-        fi
+        ep_warn "No configuration imported. Use envpilot mihomo update-subscription with a protected URL file or --file PATH."
     fi
 
     EP_MIHOMO_TAKEOVER_RESULT=completed
     ep_mihomo_write_takeover_report completed
     ep_state_mark_done mihomo
-    ep_report_event mihomo "$report_action" "updated managed Mihomo or took over external Mihomo; preserved managed config and running state" "$version" "$source" "$bin"
-    if [ "$EP_MIHOMO_TAKEOVER_MANAGED_RUNTIME_RESTARTED" = true ]; then
-        ep_log "Mihomo update complete; the previously running envpilot-managed runtime is active again."
-    else
-        ep_log "Mihomo takeover complete. It is not auto-started; after a valid subscription config exists, run: mihomo start"
-    fi
+    ep_report_event mihomo "$report_action" "installed managed Mihomo" "$source_version" "$source" "$bin"
+    ep_log "Mihomo installed. After a valid subscription config exists, run: envpilot mihomo start"
 )

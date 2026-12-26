@@ -57,7 +57,7 @@ envpilot mihomo update-subscription -SubscriptionFile "$HOME/subscription.yaml"
 
 ### 把常用策略组放到前面
 
-0.4.7 起，运行 `envpilot config edit`，将 `group_order` 合并到主配置已有的 `mihomo` 段：
+运行 `envpilot config edit`，将 `group_order` 合并到主配置已有的 `mihomo` 段：
 
 ```yaml
 mihomo:
@@ -91,22 +91,24 @@ mihomo:
 
 ## 安装和更新
 
-~~~bash
-envpilot install mihomo
-envpilot update mihomo
-envpilot install mihomo --mode offline
-envpilot install mihomo --asset-path downloads/mihomo-linux-amd64-compatible-v1.19.31.gz
-~~~
+| 需求 | 命令 |
+| --- | --- |
+| 首次安装 | `envpilot install mihomo` |
+| 更新受管程序，保留订阅 | `envpilot update mihomo --mode online` |
+| 只刷新订阅及规则 | `envpilot mihomo update-subscription` |
+| 使用 `downloads/` 中匹配本机的离线包 | `envpilot install mihomo --mode offline` |
+| 使用自行下载并核验过的 Linux/macOS 压缩包 | `envpilot update mihomo --mode offline --asset-path "$HOME/mihomo.gz"` |
 
-安装源的优先级为：当前 OS/架构匹配的 downloads 缓存、最新 stable GitHub Release。alpha、beta、rc 和其他 prerelease 不会被选择。
+首次安装优先使用随包缓存；在线更新直接查找上游稳定版。EnvPilot 在停机前下载、核对上游或缓存清单的 SHA-256、试运行候选程序，并用它校验已有配置。`--asset-path` 指定的自备文件需自行核验来源与摘要。离线安装不下载订阅，可按下文用 `--file` 导入。
 
-安装前如果发现用户自己的 Mihomo，envpilot 会列出进程、版本和端口；确认接管后发送 SIGTERM，等待退出，必要时再 SIGKILL。配置、运行状态和接管过程写入：
+运行中的受管服务会短暂重启；原来停止的仍保持停止。Linux 上共享 HOME 已更新、本节点仍运行旧副本时，在该节点执行 `envpilot update mihomo` 可刷新本地副本，不必重写已是目标版本的共享程序。其他节点的运行进程不受影响。
 
-~~~text
-~/.config/envpilot/mihomo-takeover-report.json
-~~~
+### 更新失败时
 
-envpilot 管理的实例在升级前运行，升级后会恢复运行并保留现有订阅配置。外部 Mihomo 没有新订阅时，旧配置会备份为 config.yaml.disabled.TIMESTAMP，避免旧代理渠道继续生效。
+1. 运行 `envpilot mihomo status` 和 `envpilot updates history --component mihomo`。Linux/macOS 的安装报告沿用 `~/.config/envpilot/mihomo-takeover-report.json` 文件名。
+2. `E_MIHOMO_UNMANAGED` 表示找不到可更新的受管安装，或首次安装发现外部实例。先用原管理器停止外部代理，确认原配置已备份，再执行 `envpilot install mihomo`。即使传入 `--yes`，也不会自动接管或终止外部进程。
+3. `E_MIHOMO_VERSION` 表示无法核实现有程序的版本；`E_MIHOMO_ASSET` 表示候选包校验失败；`E_MIHOMO_DOWNGRADE` 表示候选版本更旧。检查系统架构、`/tmp` 执行权限和压缩包，换用正确的包重试。这类故障不会先停掉现有代理。
+4. `E_MIHOMO_UPDATE` 表示升级失败并已回退。Linux/macOS 上若旧代理原本在运行，会用该节点原有的程序和配置恢复，并检查控制接口。若出现 `E_MIHOMO_ROLLBACK`，说明恢复未通过验证；保留错误中列出的恢复目录和日志，检查端口、磁盘空间及权限，再用 `envpilot mihomo status` 核实状态。不要把含订阅或密钥的文件直接贴到公开问题区。
 
 ## 双端口配置
 
@@ -158,7 +160,7 @@ envpilot mihomo status
 - proxy/API 两个端口是否真实监听；
 - API /version 健康状态；
 - 通过代理访问外网时的出口；
-- 当前节点运行目录中的最近日志。
+- 本机运行日志的路径（Unix 下不直接打印可能带凭据的上游日志）。
 
 ## 订阅更新
 
@@ -227,6 +229,18 @@ envpilot mihomo select
 
 `envpilot update mihomo` 更新程序，`envpilot mihomo update-subscription` 更新完整订阅配置。定时组件更新不隐含订阅更新频率。如果配置使用 `proxy-providers` 并设置 `interval: 3600`，Mihomo 会自行按该间隔刷新 provider；这与重新下载整个 `config.yaml` 是两种机制。
 
+如需每三天在 Mihomo 的维护窗口刷新一次完整订阅，将以下字段合并到已有 `updates` 段。该设置独立于程序的 `auto_apply`，需事先配置可供定时任务读取的受保护订阅引用。
+
+```yaml
+updates:
+  enabled: true
+  subscription:
+    enabled: true
+    interval_days: 3
+```
+
+先运行 `envpilot config validate`。首次登记或修复调度器用 `envpilot updates enable`；已登记且配置路径未变时，下次唤醒即读取新值。用 `envpilot doctor`、`envpilot updates status` 和 `envpilot updates history --component subscription` 核对触发及结果。订阅未变显示 `unchanged`，更新成功显示 `refreshed`。
+
 ## 代理开关
 
 ~~~bash
@@ -269,4 +283,4 @@ downloads/geoip.metadb
 envpilot update-mihomo-cache
 ~~~
 
-仓库的 update-mihomo-cache.yml 定时检查 stable 版本和 geodata，并通过 PR 更新缓存。普通用户安装时始终优先使用本地匹配架构的缓存。
+仓库的 `update-mihomo-cache.yml` 定时检查稳定版和 geodata，并通过 PR 更新缓存。该工作流服务于后续打包，不会直接更新已经安装的代理。

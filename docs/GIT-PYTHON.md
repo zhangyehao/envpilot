@@ -32,4 +32,21 @@ Python requires version 3.9 or newer. Existing system or Conda interpreters are 
 
 On Linux/macOS each new standalone archive is extracted into a fresh version directory. A package's `bin/python3` may be a relative link to its versioned interpreter. EnvPilot verifies that both paths resolve inside the archive, runs the interpreter in isolated mode to check the exact version and import its standard library, then switches `python/current`. A failed validation leaves the previously active interpreter usable.
 
-New shell integration preserves existing command priority. Use `envpilot run` to select managed tools for a child, or configure additional paths deliberately. Configuration parsing itself uses the bundled `envpilot-core`, so installing Python is not a prerequisite for editing or applying YAML.
+## Select tools and troubleshoot upgrades
+
+To install managed tools and prefer them in everyday Bash/zsh sessions, set `prefer_managed: [git, python]` under the existing `shell` section before installing. List just one name if preferred. Run `envpilot apply-shell` and open a new terminal. Existing aliases and functions still take priority. Active Conda environments and virtual environments keep their Python. Noninteractive SSH also depends on whether the remote shell loads the profile. Check with `command -v git`, `git --version`, `command -v python3` and `python3 --version`. The bundled `envpilot-core` handles configuration without Python.
+
+| Symptom | Next step |
+|---|---|
+| `self-update` reports `unknown option: -C`, but interactive `git --version` looks fine | An older scheduler may have found system Git. See [Upgrade and recovery](UPGRADE.md) for a one-time override. |
+| No `sys/random.h` or errors involving Anaconda's `archive.h` | Upgrade to 0.7.0 and run `envpilot preflight git`. Check the compiler, dependency prefix and random source. Hosts lacking `getrandom` need usable OpenSSL. Git's own headers now take priority over dependency headers. Check custom `CPPFLAGS=-I...` for conflicts. |
+| Git compiled but did not switch | Check `envpilot updates history --component git` and the build log. The candidate must pass version, HTTPS helper, commit, clone, `fsck` and archive round-trip checks. Failure preserves the old version. The helper test does not prove network access to GitHub. |
+| Python reports `E_DOWNLOAD_TRANSFER`, `E_DOWNLOAD_CHECKSUM` or `E_UPDATE_HTTP_504` | Run `envpilot preflight network`. The downloader makes up to four attempts with clean temporary files. If errors persist, use offline mode below without bypassing verification. |
+| Python reports a link or execution failure | Run `envpilot preflight python`. Relative interpreter symlinks inside the installation are supported; the filesystem still needs to allow creating and executing them. |
+
+For an offline managed Python update, put the official `install_only` archive for your server and the same release's `SHA256SUMS` in one directory. This example assumes there is exactly one candidate archive in `~/Downloads/python`:
+
+```bash
+envpilot update python --mode offline --asset-path "$HOME"/Downloads/python/cpython-*-install_only.tar.gz
+envpilot updates history --component python
+```

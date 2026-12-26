@@ -2,7 +2,9 @@
 
 [简体中文](README.md) · [GitHub](https://github.com/zhangyehao/envpilot) · [Gitee](https://gitee.com/zhangyehao0422/envpilot)
 
-Install, configure and maintain user-space tools on workstations, HPC and SSH hosts. One YAML manages components, shell integration, proxies, Codex runtimes and scheduled updates while preserving profiles, credentials and sessions.
+Maintain your own tools, proxy and remote Codex service on SSH hosts without admin rights, HPC clusters with shared home directories, or a personal workstation. One YAML lets you move preferences between hosts and schedule maintenance while preserving your shell profile. Administrators still handle system patches; project environments and lockfiles still govern project dependencies.
+
+**[User guide: choosing, setting up and operating EnvPilot](docs/USER-GUIDE.md)** · [Field troubleshooting (Chinese)](docs/FIELD-CHECKS.zh-CN.md) · [Annotated configuration](examples/config.example.en.yaml)
 
 ## Quick start and updates
 
@@ -13,8 +15,11 @@ git clone https://github.com/zhangyehao/envpilot.git "$HOME/envpilot"
 cd "$HOME/envpilot"
 bash envpilot.sh setup-command
 export PATH="$PATH:$HOME/.local/bin"
+type -a envpilot
+envpilot version
 envpilot init --lang en
 envpilot config edit
+envpilot config validate
 envpilot plan
 envpilot apply
 ```
@@ -32,50 +37,53 @@ Windows PowerShell, inside a checkout or platform package:
 ```powershell
 .\envpilot.ps1 setup-command
 $env:PATH += ';' + (Join-Path $HOME '.local/bin')
+Get-Command envpilot -All
+envpilot version
 envpilot init -Lang en
 envpilot config edit
+envpilot config validate
 envpilot plan
 envpilot apply
 ```
 
 ### Update an existing installation
 
-**0.6.0** can restore an invalid configuration, resume the original installation and reconcile running Codex instances after external updates. Run `envpilot self-update`, confirm with `envpilot version`, then use `envpilot doctor` to inspect outstanding failures and `envpilot preflight network` to check maintenance routes. Identical Mihomo subscriptions retain existing connections. New Codex configurations use a 512000-token context window and a 450000-token auto-compaction threshold. [Recovery](docs/UPGRADE.md) · [Complete configuration](examples/config.example.en.yaml)
-
-**0.5.1** probes the build environment before compiling managed Git and verifies the standalone Python archive's SHA-256 before extraction. Run `envpilot preflight git` and `envpilot preflight python` on the Linux or macOS maintenance node. Clusters with development libraries in Anaconda can set `git.dependency_prefix: ~/anaconda3`. [Git and Python](docs/GIT-PYTHON.md)
-
-**0.5.0** adds scheduled maintenance to `envpilot doctor` and fills new YAML fields with documented defaults during an upgrade. Existing values and comments are preserved. After updating, open a new shell and press Tab after `envpilot codex mo` to complete `models`.
-
-**0.4.0 and later:**
+**0.4.0 and later:** Use `self-update` to update EnvPilot, its configuration helper and the registered managers. Check which copy you are using first, especially if you have both a checkout and an extracted package:
 
 ```bash
+type -a envpilot                     # Bash; use Get-Command envpilot -All in PowerShell
+cat "$HOME/.config/envpilot/command-root"  # Directory registered by the Bash launcher
 envpilot self-update
 envpilot version
-envpilot update codex                # Or git, mihomo, etc.
-envpilot codex remote status
+envpilot config validate
+envpilot doctor
+envpilot updates check               # Query versions without installing components
+envpilot updates status
 ```
 
-Use `envpilot codex remote status` to compare the last observed stable release, persistent install, node-local runtime and the version returned by the control socket. An active task or inconclusive activity check defers the switch. Run `envpilot codex models refresh`, then `envpilot codex models status`, to compare the provider, bundled CLI and running service catalogs and their last successful observations.
+Git installations fetch stable tags from the registered checkout's `origin`. Pulling an unrelated copy in `~/envpilot` does not switch the launcher. Packages use `install.release_source`, verify SHA-256 and activate a new version directory. For an old Git without `-C` support, local edits or a divergent checkout, see [upgrade and recovery](docs/UPGRADE.md) for a compatible Git or a separate version directory. Avoid a forced reset.
+
+**After upgrading to 0.7.0**, check `updates.notify`. Migration keeps an existing `false`; set it to `true` for repeated failure alerts. Open a fresh shell to use Tab completion, e.g. after `envpilot codex mo`. If the command still shows the previous version, check the registered directory, release source, network and scheduler in the [user guide](docs/USER-GUIDE.md).
+
+Run `envpilot update codex` to update just Codex (or substitute `git`, `mihomo`, etc.). Use `envpilot codex remote status` to compare the last observed stable release, persistent install, node-local runtime and version from the control socket. `envpilot codex remote verify` verifies the current connection. `envpilot codex remote reconcile` attempts a switch, deferring it when activity is detected or uncertain. Run `envpilot codex models refresh` and `envpilot codex models status --json` to compare last successes for the provider, bundled and running service catalogs. [Model authorization and errors](docs/CODEX.md)
 
 **0.3.0** has no self-update command. Use this one-time bridge, which checks local edits/divergence, backs up files and migrates to a stable tag without a forced reset:
 
 ```bash
-curl -fL --retry 3 https://raw.githubusercontent.com/zhangyehao/envpilot/main/scripts/upgrade.sh -o /tmp/envpilot-upgrade.sh
-bash /tmp/envpilot-upgrade.sh "$HOME/envpilot"
+curl -fL --retry 3 https://raw.githubusercontent.com/zhangyehao/envpilot/v0.7.0/scripts/upgrade.sh -o "$HOME/envpilot-upgrade.sh" &&
+  bash "$HOME/envpilot-upgrade.sh" "$HOME/envpilot"
 export PATH="$PATH:$HOME/.local/bin"
 envpilot version
 ```
 
-To update source manually, continue only after a successful pull:
+To follow `main` manually, first confirm the path is your intended clean `main` checkout. Register it only after a successful pull:
 
 ```bash
-cd "$HOME/envpilot" && git pull --ff-only origin main
-bash envpilot.sh setup-command
-envpilot apply-shell
-envpilot codex remote enable         # Only when using the remote service.
+cd "$HOME/envpilot" && git pull --ff-only origin main &&
+  bash envpilot.sh setup-command && envpilot apply-shell
 ```
 
-Git self-update requires a clean, fast-forwardable checkout. Package self-update verifies SHA-256 and activates a new version directory. See [upgrade and recovery](docs/UPGRADE.md).
+If you already use the remote Codex service, run `envpilot codex remote enable` afterwards. See [upgrade and recovery](docs/UPGRADE.md) for Gitee, offline packages and recovery steps.
 
 ### Refresh a proxy subscription and choose a node
 
@@ -105,34 +113,41 @@ Each scheduler invocation reads the main configuration. To keep checking Git whi
 
 On first run, `envpilot init` offers check-only maintenance or overnight installation. For scripts, run `envpilot init --policy check --non-interactive` or choose `nightly`. The default check interval is three days and the installation window is 03:00–05:00 local time. **Run `envpilot updates enable` once on the maintenance host to register the scheduler.**
 
-To update Codex daily, refresh the subscription every three days and keep Conda/Mamba check-only on a shared home, edit these fields in the existing configuration:
+To update EnvPilot automatically, check and upgrade Codex nightly, refresh the subscription every three days and keep Conda/Mamba check-only, merge these fields into your existing `updates` section:
 
 ```yaml
 updates:
-  maintenance_host: login02  # Use your maintenance host; leave empty on a standalone host.
+  enabled: true
+  maintenance_host: ""  # On a shared home set this to the maintenance host, e.g. login02
+  notify: true
+  alert_after_windows: 3
+  envpilot: true
   interval_days: 3
   auto_apply: false
   window_start: "03:00"
   window_end: "05:00"
   timezone: Asia/Shanghai
   policies:
+    envpilot: {auto_apply: true}
     codex: {interval_days: 1, auto_apply: true}
+    conda: {auto_apply: false}
+    mamba: {auto_apply: false}
   subscription: {enabled: true, interval_days: 3}
   models: {enabled: true, interval_days: 3}
 ```
 
-Scheduled subscription refresh is opt-in. It uses the protected reference and Mihomo's maintenance window. Applying a validated subscription can restart the proxy. A failed download or validation preserves the current subscription. Use `null` in a component policy to inherit the global setting.
+`updates.envpilot: true` includes EnvPilot in checks. Installation depends on its `auto_apply` policy; `null` inherits the global value. Scheduled subscription refresh is off by default. This example enables it and requires a protected reference. A changed subscription may restart the proxy. A failed download or validation preserves the current subscription. Model checks have a separate interval and respect longer rate limits.
 
 ```bash
 envpilot config validate
 envpilot updates enable
 envpilot doctor                      # Policy, actual registration, last trigger, per-component results
-envpilot updates check               # Check immediately
-envpilot updates history             # Last 30 days
+envpilot updates notices             # Alerts and recoveries
+envpilot updates history --days 30   # Installs and updates, not standalone checks
 envpilot updates history --days 90 --component codex
 ```
 
-Run `envpilot update COMPONENT` for a manual update and `envpilot updates disable` to unregister the scheduler. [Update policies and history](docs/UPDATES.md)
+**Repeated failures:** By default three failed maintenance windows for a component trigger one local alert on the next integrated interactive shell startup or interactive `doctor`, `updates status` or `plan`. Each maintenance day starts at the component's window start. Retries within a window count once. Manual `updates check`, compatibility blocks (`blocked`) and activity deferrals (`deferred`) do not add windows. Recovery clears the alert; routine successes are silent. A stopped scheduler cannot record failures. If the latest wake was idle, check the last actual maintenance result too. Use `envpilot updates disable` to unregister the scheduler. [Update policies and history](docs/UPDATES.md)
 
 ## Configuration
 
@@ -153,7 +168,7 @@ shell:
   prefer_managed: [git, python]
 ```
 
-If the managed versions are missing, set this option and run `envpilot install git` and `envpilot install python`. This installs separate user-space copies even when system tools are available, preserving system files. Scheduled updates never install missing components. On Windows, Git/Python remain maintained by their original package manager.
+Run `envpilot preflight git` and `envpilot preflight python` to check host capabilities. Clusters with development libraries in Anaconda can set `git.dependency_prefix: ~/anaconda3`. If the managed versions are missing, set the preference and run `envpilot install git` and `envpilot install python`. This installs separate user-space copies even when system tools are available, preserving system files. Scheduled updates never install missing components. On Windows, Git/Python remain maintained by their original package manager.
 
 Run `envpilot apply-shell`, open a new shell and inspect `command -v git` / `command -v python3`. They should resolve under the managed `git/current/bin` and `python/current/bin` directories. Activated Conda/venv environments retain their Python; user aliases/functions are preserved. Use `type -a git python3` to inspect conflicts.
 
@@ -170,15 +185,16 @@ Validate edits with `envpilot config validate`. Apply installation/shell changes
 | Install / update a component | `envpilot install COMPONENT`; `envpilot update COMPONENT` |
 | Update envpilot | `envpilot self-update` |
 | Check / run due policy | `envpilot updates check`; `envpilot updates run` |
-| Schedule / status / history | `envpilot updates enable/disable/status/history` |
+| Schedule / status / history / alerts | `envpilot updates enable/disable/status/history/notices` |
+| Maintenance prerequisites / network | `envpilot preflight git/python/network` |
 | Preview / fill new settings | `envpilot config migrate --preview`, `envpilot config migrate --yes` |
 | Inspect a host / export preferences | `envpilot preflight`, `envpilot config export --portable` |
 | Model catalogs | `envpilot codex models status`, `envpilot codex models refresh` |
 | Tab completion | `envpilot completion bash` (also zsh or powershell) |
 | Shell integration / removal | `envpilot apply-shell`; `envpilot shell remove` |
 | Child environment | `envpilot run -- COMMAND ...` |
-| Diagnose / snapshot / restore | `envpilot doctor`; `envpilot snapshot`; `envpilot restore` |
-| Codex service | `envpilot codex remote status/enable/verify/restart/stop` |
+| Diagnose / snapshot / restore | `envpilot doctor`; `envpilot snapshot`; `envpilot restore --preview`; `envpilot restore` |
+| Codex service | `envpilot codex remote status/enable/verify/reconcile/restart/stop` |
 | Proxy service / subscription | `envpilot mihomo start/stop/restart/status/ports/update-subscription` |
 | Proxy nodes | `envpilot mihomo nodes/select/test` |
 | Resume / reset install state | `envpilot resume`; `envpilot reset` (does not uninstall) |

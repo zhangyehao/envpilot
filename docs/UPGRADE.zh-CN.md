@@ -2,6 +2,54 @@
 
 [English](UPGRADE.md)
 
+## 升级到 0.7.0：先让旧版能更新自己
+
+在登记了定时任务的节点上，用原账号执行。若有自定义配置，所有命令继续带原来的 `--config 路径`。Git 安装从原仓库的 `origin` 读取稳定标签；平台包按 `install.release_source` 下载。两种安装都从原命令开始：
+
+```bash
+envpilot version
+envpilot self-update
+```
+
+**0.4.7 等旧版在定时任务中报 `unknown option: -C` 或 `--sort`**：交互终端和 cron 可能找到不同的 Git。旧更新器在拉取新代码之前就需要这些参数，因此要先救援一次。确认已有受管 Git 能运行，再仅为本次升级把它放到 PATH 最前面。自定义安装目录时，将 `$HOME/software` 换为实际的 `install.prefix`。
+
+```bash
+"$HOME/software/git/current/bin/git" --version &&
+  PATH="$HOME/software/git/current/bin:$PATH" "$HOME/.local/bin/envpilot" self-update
+```
+
+没有可用的新版 Git 时，可按下方“更新已有源码仓库”手工快进，再执行 `bash envpilot.sh apply-shell`。没有可访问的仓库时，按“改用平台包升级”在联网机器上下载对应架构的包和校验文件，拷贝到服务器后从校验步骤继续。`E_UPDATE_DIRTY`、`E_UPDATE_DIVERGED`、`E_UPDATE_RELEASE` 分别表示有本地修改、不能快进、稳定标签或 `VERSION` 异常，先检查 `git status` 和 `git log -1`，不要强制重置或覆盖标签。
+
+**0.3.0 没有 `self-update`**。在已有的 Git 安装目录外下载新版桥接脚本，执行时将原仓库路径传给它。使用 Gitee 时，改用 `https://gitee.com/zhangyehao0422/envpilot/raw/v0.7.0/scripts/upgrade.sh`，并给升级命令设置 `ENVPILOT_RELEASE_SOURCE=gitee`。脚本先备份，随后快进到 `origin` 提供的最新稳定标签。
+
+```bash
+curl -fL --retry 3 https://raw.githubusercontent.com/zhangyehao/envpilot/v0.7.0/scripts/upgrade.sh \
+  -o "$HOME/envpilot-upgrade.sh" &&
+  bash "$HOME/envpilot-upgrade.sh" "$HOME/envpilot"
+```
+
+**升级后核对**（手动拉取和 0.3.0 桥接不会补写旧版尚未记录的历史）：
+
+```bash
+envpilot version
+envpilot config validate
+envpilot doctor
+envpilot updates status
+envpilot updates history --component envpilot
+```
+
+**0.6.0 用户开启连续失败提醒**：平台包更新会让旧程序先写完升级历史，再由同一节点的新版 `envpilot config validate` 补齐 YAML。旧文件中的 `updates.notify: false` 会保留。若希望某个组件连续三个维护窗口失败时提醒一次，用 `envpilot config edit` 修改已有的 `updates` 段，不要重复添加整个段：
+
+```yaml
+updates:
+  notify: true
+  alert_after_windows: 3
+```
+
+已登记的定时任务下次运行会读取新配置；同一窗口的多次重试只计一次，恢复后静默解除。该设置控制本地交互提醒，不会自动开启软件安装或向外发送消息。
+
+0.7.0 的源码自更新优先试用 `install.prefix/git/current/bin/git`，不可用时检查 PATH，避免依赖 `git -C` 和版本排序参数。无需为此改 `.bashrc` 或每次重写定时启动脚本。检查实际登记的配置路径、维护节点及上次触发时间；只有尚未登记且希望启用调度时，才执行 `envpilot updates enable`。曾手工添加 `BASH_ENV` 或 PATH 补丁的用户，先按 [Git 和 Python](GIT-PYTHON.zh-CN.md) 验证，再备份并移除自己的临时补丁。
+
 ## 0.6.0 的快照和续跑
 
 如果主配置写坏了，从原来使用的账号和配置目录运行以下命令。使用自定义配置路径的安装要带上原来的 `--config 路径`。
@@ -18,7 +66,7 @@ envpilot config validate
 
 从 0.5.1 平台包自更新后，旧程序先把实际升级结果写入历史。首次用新版读取配置时会自动补齐 YAML 字段。可运行 `envpilot config validate` 完成补齐，再用 `envpilot updates history --component envpilot` 核对升级前后版本。
 
-如果 **0.5.1 平台包**使用 Gitee 更新源时收到 `403 Rate Limit Exceeded`，旧客户端查询版本所用的匿名 API 已对当前出口限流。可按下方“改用平台包升级”选择 Gitee 下载地址，直接校验并安装 0.6.0，再用原配置登记入口。0.6.0 在该 API 受限时会尝试从公开发行页查询版本。
+如果 **0.5.1 平台包**使用 Gitee 更新源时收到 `403 Rate Limit Exceeded`，旧客户端查询版本所用的匿名 API 已对当前出口限流。可按下方“改用平台包升级”选择 Gitee 下载地址，直接校验并安装新版，再用原配置登记入口。自 0.6.0 起，在该 API 受限时会尝试从公开发行页查询版本。
 
 ## 0.5.0 的完整主配置
 
@@ -82,12 +130,12 @@ git clone https://github.com/zhangyehao/envpilot.git "$HOME/envpilot" && cd "$HO
 
 ## 改用平台包升级（Linux/macOS）
 
-平台包附带匹配的配置工具。下面命令自动选择系统与架构，下载固定的 0.6.0 版本、校验 SHA-256，并解压到新的目录。它们不会覆盖旧源码目录：
+平台包附带匹配的配置工具。下面命令自动选择系统与架构，下载固定的 0.7.0 版本、校验 SHA-256，并解压到新的目录。它们不会覆盖旧源码目录：
 
 ```bash
 (
   set -eu
-  version=0.6.0
+  version=0.7.0
   case "$(uname -s)" in Linux) os=linux ;; Darwin) os=darwin ;; *) echo '请使用匹配系统的平台包'; exit 1 ;; esac
   case "$(uname -m)" in x86_64|amd64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; armv7l) arch=armv7 ;; *) echo '不支持此架构'; exit 1 ;; esac
   asset="envpilot-$version-$os-$arch.tar.gz"
@@ -109,7 +157,7 @@ git clone https://github.com/zhangyehao/envpilot.git "$HOME/envpilot" && cd "$HO
 上一步全部成功后进入解压目录；目标目录已存在时，请先检查原有内容，不要强行覆盖：
 
 ```bash
-cd "$HOME/.local/share/envpilot/releases/envpilot-0.6.0"
+cd "$HOME/.local/share/envpilot/releases/envpilot-0.7.0"
 ```
 
 ## 登记入口并应用配置
