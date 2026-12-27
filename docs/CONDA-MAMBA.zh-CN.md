@@ -30,6 +30,8 @@ Windows 原生入口支持安装 Conda 以及更新同一个 base 中已有的 C
 | `failed`：`E_CONDA_APPLY`、`E_CONDA_VERIFY` | 执行失败，或实际版本与预演不符。即使旧版仍可运行也不算成功。检查 base 事务记录，避免反复安装。 |
 | `failed`：`E_CONDA_PLUGIN` | `conda info --json` 等命令报告插件加载异常，或求解器实际版本和 base 包记录不符。先检查 stderr、`solver.user_agent` 和 `conda list`，不要直接删除 `dist-info`、插件或环境。 |
 
+遇到 `E_CONDA_PLAN` 时，先区分首次预演与确认后的复验。只看错误码无法判断是网络问题、输出无法解析还是计划变化。参见 [0.7.0 自动预演失败复盘与改进建议](CONDA-PLAN-20261227.zh-CN.md)。
+
 在 **EnvPilot 选中的 base** 中执行以下诊断。示例假定当前 `conda 25.5.1`、`mamba 1.5.12`，请用本机版本替换；只有一个管理器时去掉另一个参数。`--dry-run` 只预演。分享诊断结果前请隐藏频道 URL 中的令牌等信息。
 
 ~~~bash
