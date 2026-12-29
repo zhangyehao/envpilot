@@ -25,6 +25,28 @@ shell:
 
 Set `conda.condarc_policy: preserve` (default) to keep an existing `~/.condarc`. A new installation with no file uses the repository template with TUNA conda-forge and bioconda. To apply the template over a custom file, choose `template`. An online Conda update shows proposed changed configuration keys and the solver's base package additions, replacements and removals before confirmation. Existing configuration is backed up when replaced. Mamba uses a dedicated conda-forge bootstrap transaction on Unix, then follows the configured channels for subsequent upgrades.
 
+## Slow shared storage and incident diagnosis
+
+The default `full` mode checks versions and plugins on every due check. Both managers can share one plugin probe in the same run for an unchanged base. For slow imports merge these fields into the existing section without replacing the prefix, distribution or channel policy:
+
+```yaml
+conda:
+  probe_mode: light
+  full_probe_interval_days: 7
+```
+
+Run `envpilot config validate` and `envpilot updates check`. The first check is full. Light checks still read versions and query upstream without solving or advancing the last full check. Expiration, a changed base or package record, a failed full probe or a failed install forces a fresh check. The interval is a cache lifetime, not a second schedule. Set `full` and repeat the check to force a new observation. Actual writes still require fresh plugin checks before and after the transaction.
+
+```bash
+envpilot updates status --json
+envpilot updates history --component conda --scope current --json
+envpilot updates history --component mamba --scope current --json
+```
+
+Inspect `results[].conda_probe` separately from `last_conda_transactions` and the history's `diagnostics`. A successful version reading followed by `plugins / timeout` is not a solver failure. A failed `upstream` query does not establish a base conflict. For `preview / http`, check the configured channels and connectivity. For `invalid_json` or `other`, inspect output privately. A `recheck / plan_changed` blocks the write. After `apply`, `verify` or `verify_plugins` failures check actual revisions before retrying.
+
+`exit_code` records the child status (e.g. 1 even when EnvPilot returns 79). Check `signal`, `duration_ms`, `timeout_ms` and `peak_rss_kib` when available. A signal does not prove an out-of-memory kill. A peer marked `not_due` or `check_only` cannot be freely upgraded by scheduled maintenance. No new details are inferred for historical events recorded on 0.7.0.
+
 ## Verifying upgrades
 
 `envpilot updates check` compares upstream releases. A release may not yet be available for your platform, channels, Python or package pins. As of 0.7.0, `envpilot update conda` and `envpilot update mamba` ask the chosen base solver for a version strictly above the installed target, allowing a companion upgrade when needed. Check the full list before approving. Automatic companion upgrades require that both tools are due, enabled for installation and inside their maintenance windows. A joint upgrade gets two history entries.

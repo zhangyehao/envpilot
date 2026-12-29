@@ -352,6 +352,7 @@ run_doctor()
 install_one()
 {
     local component="$1"
+    ep_report_pending "$component"
     ep_history_begin "$component"
     if [ "${EP_UPGRADE:-0}" = 1 ] && [ "${EP_MODE:-online}" = online ]; then
         case "$component" in
@@ -444,7 +445,11 @@ run_install()
         if [ "$EP_COMPONENT" = all ]; then stages=(mihomo git python conda mamba codex github tmux); fi
         EP_INSTALL_OPERATION="$(ep_core install-progress -- start "$action" "asset=${EP_ASSET_PATH:-}" "${stages[@]}")"
     fi
-    ep_report_start "$action" "$EP_COMPONENT"
+    local own_report=0
+    if [ -z "$EP_REPORT_TEMP" ]; then
+        ep_report_start "$action" "$EP_COMPONENT"
+        own_report=1
+    fi
 
     case "$EP_COMPONENT" in
         all)
@@ -481,8 +486,10 @@ run_install()
             ;;
     esac
 
-    ep_report_finish
-    ep_log "Install report: $EP_REPORT_FILE"
+    if [ "$own_report" = 1 ]; then
+        ep_report_finish
+        ep_log "Install report: $EP_REPORT_FILE"
+    fi
 }
 
 run_update()

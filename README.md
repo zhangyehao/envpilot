@@ -63,14 +63,16 @@ envpilot updates status
 
 Git 安装从登记仓库的 `origin` 获取稳定标签；只更新另一份 `~/envpilot` 不会切换命令入口。平台包按 `install.release_source` 获取并校验 SHA-256 后切换版本目录。若旧版 Git 不支持 `-C`、工作区有修改或仓库分叉，按[升级与恢复](docs/UPGRADE.zh-CN.md)选择兼容 Git 或另建版本目录，不要强制重置。
 
-**升级到 0.7.0 后**，检查旧配置中的 `updates.notify`。已有 `false` 会保留；需要连续失败提醒请改为 `true`。打开新终端可用 Tab 补全，例如 `envpilot codex mo` 后按 Tab。若仍显示旧版，按[现场排障](docs/FIELD-CHECKS.zh-CN.md)核对入口、更新来源、网络和定时记录。
+**升级到 0.8.0 后**，检查旧配置中的 `updates.notify`。已有 `false` 会保留；需要连续失败提醒请改为 `true`。打开新终端可用 Tab 补全，例如 `envpilot codex mo` 后按 Tab。若仍显示旧版，按[现场排障](docs/FIELD-CHECKS.zh-CN.md)核对入口、更新来源、网络和定时记录。
+
+共享存储上 Conda 检查很慢时，可在已有的 `conda:` 段启用 `probe_mode: light`。`envpilot doctor` 分开显示版本和最近完整检查结果。遇到 `E_CONDA_PLAN`，先看 `envpilot updates history --component conda --scope current`，确认是首次预演、复验还是写入阶段的问题。[选择检查方式与排障](docs/CONDA-MAMBA.zh-CN.md)
 
 单独更新组件用 `envpilot update codex`（也可换成 `git`、`mihomo` 等）。`envpilot codex remote status` 对照上次检查到的上游稳定版、持久安装、节点运行副本和服务握手版本。`envpilot codex remote verify` 核验当前连接，`envpilot codex remote reconcile` 尝试切换旧实例，任务活跃或无法确认空闲时延后。模型列表另用 `envpilot codex models refresh` 和 `envpilot codex models status --json` 查看供应商、CLI 内置和远程目录各自的最近成功时间。[模型授权与错误码](docs/CODEX.zh-CN.md)
 
 **0.3.0** 没有 `self-update`，先运行一次升级桥接脚本。它检查源码修改/分叉、备份旧文件、拉取稳定标签并迁移配置，不强制重置仓库：
 
 ```bash
-curl -fL --retry 3 https://raw.githubusercontent.com/zhangyehao/envpilot/v0.7.0/scripts/upgrade.sh -o "$HOME/envpilot-upgrade.sh" &&
+curl -fL --retry 3 https://raw.githubusercontent.com/zhangyehao/envpilot/v0.8.0/scripts/upgrade.sh -o "$HOME/envpilot-upgrade.sh" &&
   bash "$HOME/envpilot-upgrade.sh" "$HOME/envpilot"
 export PATH="$PATH:$HOME/.local/bin"
 envpilot version

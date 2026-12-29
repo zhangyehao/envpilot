@@ -104,7 +104,7 @@ type providerSelection struct {
 
 func readProvider(c Config) (providerSelection, modelProvider, string) {
 	var sel providerSelection
-	file, err := os.Open(filepath.Join(Expand(c.Codex.Home), "config.toml"))
+	file, st, err := openRegularFile(filepath.Join(Expand(c.Codex.Home), "config.toml"))
 	if err == nil {
 		defer file.Close()
 		b, err := boundedRead(file, 2<<20)
@@ -133,6 +133,8 @@ func readProvider(c Config) (providerSelection, modelProvider, string) {
 		return providerSelection{}, modelProvider{}, "invalid_provider_config"
 	}
 	p, ok := sel.Providers[sel.Name]
+	// Do not retain other profiles' credentials while reading the catalogs.
+	sel.Providers = nil
 	if !ok && sel.Name == "openai" {
 		p.Base = sel.OpenAIBase
 		if p.Base == "" {
@@ -146,6 +148,12 @@ func readProvider(c Config) (providerSelection, modelProvider, string) {
 	if p.Base == "" {
 		return sel, p, "unknown_provider_endpoint"
 	}
+	if p.Key == "" && p.Bearer != "" {
+		// Check the open file we actually parsed, not a second path lookup.
+		if CheckSecretPermissions(file.Name(), st) != nil {
+			return sel, p, "credential_unreadable"
+		}
+	}
 	// Consent to use Codex auth is not blanket consent to forward an API
 	// key to any URL. Third-party endpoints must match EnvPilot's selection.
 	if p.RequiresOpenAIAuth && p.Key == "" && p.Bearer == "" && p.GatewayOAuth == nil && p.Auth == nil &&
@@ -155,13 +163,19 @@ func readProvider(c Config) (providerSelection, modelProvider, string) {
 	return sel, p, ""
 }
 
-// Read only the API-key field. Login sessions and external credential helpers
-// belong to Codex; a provider's public /models endpoint must never receive them.
+// Only provider credentials and dedicated API keys belong on /models.
+// Never forward a login session or invoke a credential helper.
 func modelAPIKey(c Config, provider modelProvider) (string, string) {
 	name := provider.Key
 	if name == "" {
-		if provider.Bearer != "" || provider.GatewayOAuth != nil || provider.Auth != nil {
+		if provider.GatewayOAuth != nil || provider.Auth != nil {
 			return "", "provider_auth_unsupported"
+		}
+		if provider.Bearer != "" {
+			if provider.Base == "" || provider.Base != c.Codex.BaseURL {
+				return "", "provider_auth_endpoint_mismatch"
+			}
+			return provider.Bearer, ""
 		}
 		if !provider.RequiresOpenAIAuth {
 			return "", ""
@@ -202,20 +216,19 @@ func modelAPIKey(c Config, provider modelProvider) (string, string) {
 		return "", "credential_unavailable"
 	}
 	path := filepath.Join(Expand(c.Codex.Home), "auth.json")
-	st, err := os.Stat(path)
+	b, err := readProtectedFile(path)
 	if os.IsNotExist(err) {
 		return "", "credential_unavailable"
 	}
-	if err != nil || !st.Mode().IsRegular() || st.Size() > 1<<20 || CheckSecretPermissions(path, st) != nil {
+	if err != nil {
 		return "", "credential_unreadable"
 	}
-	b, err := os.ReadFile(path)
 	var auth struct {
 		Key    string          `json:"OPENAI_API_KEY"`
 		Mode   string          `json:"auth_mode"`
 		Tokens json.RawMessage `json:"tokens"`
 	}
-	if err != nil || json.Unmarshal(bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")), &auth) != nil {
+	if json.Unmarshal(bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")), &auth) != nil {
 		return "", "credential_unreadable"
 	}
 	if auth.Mode == "chatgpt" || (auth.Key == "" && len(auth.Tokens) > 0 && string(auth.Tokens) != "null") {
@@ -288,6 +301,15 @@ func providerModels(c Config, provider modelProvider) catalogObservation {
 		}
 		if err != nil || json.Unmarshal(b, &result) != nil || result.Data == nil {
 			return catalogObservation{Status: "incomplete_provider_catalog"}
+		}
+		// A gateway can echo request credentials in an otherwise valid ID.
+		// Reject that response before the observation reaches logs or cache.
+		if key != "" {
+			for _, entry := range *result.Data {
+				if entry.ID == key || (len(key) >= 8 && strings.Contains(entry.ID, key)) {
+					return catalogObservation{Status: "invalid_model_id"}
+				}
+			}
 		}
 		remaining -= int64(len(b))
 		entries = append(entries, *result.Data...)
@@ -634,8 +656,15 @@ func printModelState(c Config, s modelState, format string) error {
 // Persist only model identifiers, visibility, versions and timestamps. Explicit
 // refresh and cron share a node-local identity and serialize concurrent writes.
 func CodexModelsCommand(c Config, binary string, args []string, format string) error {
-	if len(args) != 1 || (args[0] != "refresh" && args[0] != "status") || (format != "json" && format != "text") {
+	afterUpdate := len(args) == 1 && args[0] == "after-update"
+	if len(args) != 1 || (!afterUpdate && args[0] != "refresh" && args[0] != "status") || (format != "json" && format != "text") {
 		return fmt.Errorf("usage: envpilot codex models status|refresh [--json]")
+	}
+	// Only the scheduler owns automatic refreshes. The installer's implicit
+	// follow-up honors the preference, unlike an explicit user refresh.
+	automatic := os.Getenv("ENVPILOT_UPDATE_ORIGIN") == "automatic"
+	if afterUpdate && (!c.Updates.Models.Enabled || automatic) {
+		return nil
 	}
 	path := modelCachePath(c)
 	if args[0] == "status" {
@@ -665,16 +694,33 @@ func CodexModelsCommand(c Config, binary string, args []string, format string) e
 	if err != nil {
 		return err
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	started := time.Now().UTC()
+	now := started.Format(time.RFC3339Nano)
 	sel, p, status := readProvider(c)
-	key := sha256.Sum256([]byte(sel.Name + "\x00" + p.Base + "\x00" + p.Key))
+	identity := sel.Name + "\x00" + p.Base + "\x00" + p.Key
+	// Separate credentials selected by method, never by hashing a secret.
+	switch {
+	case p.Key != "":
+	case p.GatewayOAuth != nil || p.Auth != nil:
+		identity += "\x00external-auth"
+	case p.Bearer != "":
+		identity += "\x00provider-bearer"
+	case p.RequiresOpenAIAuth:
+		identity += "\x00requires-openai-auth"
+	}
+	key := sha256.Sum256([]byte(identity))
 	state := modelState{Checked: now, ProviderID: sel.Name, ProviderKey: fmt.Sprintf("%x", key[:12]), CatalogOverride: sel.Override != ""}
 	prior := old.Provider
 	if state.ProviderKey != old.ProviderKey {
 		prior = catalogObservation{}
 	}
 	provider := catalogObservation{Status: status}
-	if c.Install.Mode == "offline" {
+	retryAt, _ := time.Parse(time.RFC3339, prior.RetryAt)
+	if (afterUpdate || automatic) && retryAt.After(started) {
+		// Still observe the upgraded CLI and app-server. Do not reset the
+		// provider's failure, its last success, or the server's retry limit.
+		provider = prior
+	} else if c.Install.Mode == "offline" {
 		provider.Status = "offline_mode"
 	} else if status == "" {
 		provider = providerModels(c, p)

@@ -83,6 +83,60 @@ func TestRefreshesRespectModeWindowHostAndOwnInterval(t *testing.T) {
 	}
 }
 
+func TestCodexUpgradeOwnsOneCatalogRefresh(t *testing.T) {
+	for _, tc := range []struct {
+		status  string
+		enabled bool
+		want    int
+	}{
+		{"checked", true, 1}, {"never", true, 1}, {"failed", true, 0}, {"checked", false, 0},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			testHome(t)
+			c := Defaults()
+			c.Updates.Components = []string{"codex"}
+			c.Updates.Envpilot, c.Updates.Models.Enabled, c.Updates.AutoApply = false, tc.enabled, true
+			c.Updates.Timezone = "UTC"
+			now := time.Date(2026, 12, 29, 3, 20, 0, 0, time.UTC)
+			path := filepath.Join(Dir(), "config.yaml")
+			if tc.status != "never" {
+				r := UpdateResult{Component: "models", Status: tc.status, LastAttempt: now.Add(-time.Hour)}
+				if tc.status == "failed" {
+					r.RetryAt = now.Add(7 * 24 * time.Hour)
+				}
+				if err := writeMaintenanceState(path, UpdateState{Results: []UpdateResult{r}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			version, calls := "0.1.0", 0
+			u := updateRunner{
+				now:       func() time.Time { return now },
+				installed: func(Config, string, string) (string, error) { return version, nil },
+				latest:    func(Config, string) (string, error) { return "0.2.0", nil },
+				apply:     func(Config, string, string, string) error { version = "0.2.0"; return nil },
+				task: func(_ Config, _, _, name string) error {
+					if name == "models" {
+						if version != "0.2.0" {
+							t.Fatal("catalog refreshed before update")
+						}
+						calls++
+					}
+					return nil
+				},
+			}
+			for i := 0; i < 2; i++ {
+				if _, err := u.run(c, ".", path, false); err != nil {
+					t.Fatal(err)
+				}
+				now = now.Add(time.Minute)
+			}
+			if calls != tc.want {
+				t.Fatalf("models enabled=%v, previous=%s: got %d requests; want %d", tc.enabled, tc.status, calls, tc.want)
+			}
+		})
+	}
+}
+
 func TestMaintenanceHostAndPolicyInheritance(t *testing.T) {
 	c := Defaults()
 	if !maintenanceOwner("login02", "login02.hpc") || maintenanceOwner("login02.b", "login02.a") || maintenanceOwner("login", "login02") {

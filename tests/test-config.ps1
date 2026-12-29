@@ -30,6 +30,8 @@ $original = '# user profile' + "`n" + 'function Existing-CustomFunction { "origi
 $localized = & "$Root/envpilot.ps1" plan -Lang zh-CN | Out-String
 if ($localized -notmatch '配置文件') { throw 'Chinese plan is missing.' }
 & "$Root/envpilot.ps1" apply -Yes -NonInteractive
+$report = Get-Content -LiteralPath (Join-Path $env:ENVPILOT_CONFIG_DIR 'install-report.json') -Raw | ConvertFrom-Json
+if ($report.action -ne 'apply' -or !$report.finished_at -or $report.events[0].component -ne 'apply-shell') { throw 'Shell-only apply report is incomplete.' }
 $first = [IO.File]::ReadAllText($env:ENVPILOT_PROFILE)
 if (-not $first.StartsWith($original)) { throw 'Original profile was changed.' }
 if ($first -notmatch '# >>> envpilot >>>') { throw 'Apply did not install the managed loader.' }

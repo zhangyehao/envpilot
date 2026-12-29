@@ -34,6 +34,8 @@ envpilot codex models status --json
 
 供应商读取用户 `$CODEX_HOME/config.toml` 的 `model_provider`，若顶层 `profile` 指定的默认配置另选了供应商，则以该配置为准。供应商 ID 列表和 Codex 模型元数据由上游分别维护。刷新不会生成 `models-yanhuo.json` 或写入 `model_catalog_json`。使用 Desktop 启动参数、项目配置或临时 profile 时，实际服务结果以控制 socket 一栏为准。成功的供应商请求时间记录在 `provider.last_success`。定时频率由主配置的 `updates.models` 控制。
 
+从 0.8.0 起，自动升级 Codex 或自动切换节点服务后，由同一轮维护中的模型任务统一刷新，避免安装器再次请求。已失败的任务仍按失败重试时间执行。手动 `envpilot update codex` 成功升级后也会尝试刷新。两种情况都遵守 `updates.models.enabled` 和供应商的 `retry_at`：关闭后不隐式刷新，限流期间不重复请求该供应商。需要主动复核时可单独执行 `envpilot codex models refresh`；此命令会立即尝试，请等限流解除后再运行。
+
 ### 手动能用，定时模型检查却报错
 
 从 0.7.0 起，检查会区分缺少密钥、接口拒绝、内置目录读取错误和服务握手错误。先运行 `envpilot codex models refresh`，再运行 `envpilot codex models status --json`。对照 `checked_at`、各来源的 `status` 和 `last_success`；检查失败时列出的旧模型只能说明上次成功看到了什么。重复失败即使没有新输出，`refresh` 仍返回退出码 4。PowerShell 入口使用 `-Json`。
@@ -44,7 +46,9 @@ envpilot codex models status --json
 | `provider_auth_endpoint_mismatch` | 自定义供应商只有 `requires_openai_auth = true`，未设 `env_key`。先核实目标地址；可显式指定 `env_key`，或让 EnvPilot 的 `codex.base_url` 与供应商 `base_url` 完全相同，包括路径和末尾的 `/`。未确认地址前不会发送默认密钥。 |
 | `http_401` / `http_403` | 前者先检查选中的密钥是否有效，后者确认供应商是否允许该账户访问 `/models`。对话可用不代表目录接口可用。 |
 | `http_429` | 供应商限流；若提供 `retry_at`，等到该时间后再试。 |
-| `chatgpt_session_only` / `provider_auth_unsupported` | 仅 ChatGPT 登录时跳过默认 OpenAI 的 API 密钥检查；外部认证工具不会被执行。仍可查看内置目录和 `model/list`。 |
+| `chatgpt_session_only` / `provider_auth_unsupported` | 仅 ChatGPT 登录时跳过默认 OpenAI 的 API 密钥检查。目录查询不会执行外部认证工具，也不会使用网关 OAuth。仍可查看内置目录和 `model/list`。 |
+
+如果所选供应商已在 `config.toml` 中设置 `experimental_bearer_token`，且没有 `env_key`、`auth` 或 `gateway_oauth`，EnvPilot 仅在 `codex.base_url` 与供应商的 `base_url` 完全相同时用该令牌查询 `/models`（包括路径和末尾斜线）。Unix 下该文件须归当前用户所有，权限为 `600` 或 `400`。地址不匹配或文件权限不安全时不会发送请求。显式设置的 `env_key` 即使缺值也不会回退到该令牌。
 
 显式 `env_key` 优先。使用 `OPENAI_API_KEY` 时，`codex.api_key.file` 可指定只存密钥的受保护文件，或用 `codex.api_key.env` 指定变量名。先读进程环境，再查 `secrets.file`。仅默认变量还可回退至 `$CODEX_HOME/auth.json` 的独立 API 密钥字段；不会转发 ChatGPT 会话令牌、跟随接口重定向或把凭据写入模型缓存。供应商既未指定认证也未要求 OpenAI 认证时，只发匿名请求。
 
@@ -89,6 +93,12 @@ envpilot codex remote enable
 0.5.0 的 `remote status` 同时列出上次定时/手动检查到的上游稳定版、持久安装版本、节点运行副本以及控制 socket 握手返回的服务版本。尚未检查上游时显示 `unknown`，可执行 `envpilot updates check`。运行中的 `remote verify` 同时核对完整运行包、PID 对应的运行文件和握手版本。这是此 `CODEX_HOME` 对应的 Desktop/SSH 服务端点。
 
 更新运行中的服务时，envpilot 先验证候选运行包，再分页读取已加载线程及执行状态。任务活跃、协议太旧或无法查明时，返回 75 并保留待切换版本。维护调度器会在允许的窗口重试。可手动运行 `envpilot codex remote reconcile` 重试已延后的切换。原先运行的健康版本切换失败时会尝试恢复并重新握手，更新命令仍报告失败。显式 `remote restart` 或 `repair` 可立即重启。Codex 当前的查询接口只报告检查时的活动，检查之后新提交的任务仍可能与切换同时发生。
+
+Linux 上执行 `remote restart`、`repair`、`update` 或 `reconcile` 并替换运行中的 app-server 时，EnvPilot 会尝试沿用原进程的 HTTP 和 HTTPS 代理。仅支持配置中指定的本机 Mihomo 端口、`127.0.0.1` 地址以及空白或标准回环绕行列表。EnvPilot 会核对旧进程和监听端口的归属，优先采用显式设置的代理变量，包括显式指定的空值。
+
+0.8.0 支持旧版 Shell 生成的不同顺序或重复的 `localhost,127.0.0.1,::1`。若原进程使用其他绕行规则、代理地址或端口冲突，EnvPilot 不迁移这些设置；请在启动环境中明确提供所需代理。维护下载的直连策略不会主动撤销正在运行的服务已验证的本机代理。
+
+整机重启或先停止再启动时没有旧进程可供读取，需要在启动环境中设置代理。重启后请另行核对手机的远控连接。仅凭本机控制套接字握手成功，无法确认手机能连接。
 
 请在独立终端操作。重启可能中断当前请求，持久配置、认证和 sessions 保留。控制目录不迁往临时存储；可重建的运行文件位于按用户、节点和 CODEX_HOME 区分的版本化缓存中。
 

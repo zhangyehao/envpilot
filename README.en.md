@@ -63,14 +63,16 @@ envpilot updates status
 
 Git installations fetch stable tags from the registered checkout's `origin`. Pulling an unrelated copy in `~/envpilot` does not switch the launcher. Packages use `install.release_source`, verify SHA-256 and activate a new version directory. For an old Git without `-C` support, local edits or a divergent checkout, see [upgrade and recovery](docs/UPGRADE.md) for a compatible Git or a separate version directory. Avoid a forced reset.
 
-**After upgrading to 0.7.0**, check `updates.notify`. Migration keeps an existing `false`; set it to `true` for repeated failure alerts. Open a fresh shell to use Tab completion, e.g. after `envpilot codex mo`. If the command still shows the previous version, check the registered directory, release source, network and scheduler in the [user guide](docs/USER-GUIDE.md).
+**After upgrading to 0.8.0**, check `updates.notify`. Migration keeps an existing `false`; set it to `true` for repeated failure alerts. Open a fresh shell to use Tab completion, e.g. after `envpilot codex mo`. If the command still shows the previous version, check the registered directory, release source, network and scheduler in the [user guide](docs/USER-GUIDE.md).
+
+For slow shared storage, set `probe_mode: light` in the existing `conda:` section. `envpilot doctor` shows versions separately from the last full check. For `E_CONDA_PLAN`, use `envpilot updates history --component conda --scope current` to locate the failed step. [Choosing a probe and troubleshooting](docs/CONDA-MAMBA.md)
 
 Run `envpilot update codex` to update just Codex (or substitute `git`, `mihomo`, etc.). Use `envpilot codex remote status` to compare the last observed stable release, persistent install, node-local runtime and version from the control socket. `envpilot codex remote verify` verifies the current connection. `envpilot codex remote reconcile` attempts a switch, deferring it when activity is detected or uncertain. Run `envpilot codex models refresh` and `envpilot codex models status --json` to compare last successes for the provider, bundled and running service catalogs. [Model authorization and errors](docs/CODEX.md)
 
 **0.3.0** has no self-update command. Use this one-time bridge, which checks local edits/divergence, backs up files and migrates to a stable tag without a forced reset:
 
 ```bash
-curl -fL --retry 3 https://raw.githubusercontent.com/zhangyehao/envpilot/v0.7.0/scripts/upgrade.sh -o "$HOME/envpilot-upgrade.sh" &&
+curl -fL --retry 3 https://raw.githubusercontent.com/zhangyehao/envpilot/v0.8.0/scripts/upgrade.sh -o "$HOME/envpilot-upgrade.sh" &&
   bash "$HOME/envpilot-upgrade.sh" "$HOME/envpilot"
 export PATH="$PATH:$HOME/.local/bin"
 envpilot version

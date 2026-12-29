@@ -58,7 +58,7 @@ func condaActionFailure(err error) (string, string) {
 var condaBuild = regexp.MustCompile(`^[A-Za-z0-9_.+-]+$`)
 
 func mambaInBase(conda string) string {
-	prefix := filepath.Dir(filepath.Dir(conda))
+	prefix := condaBasePrefix(conda)
 	for _, name := range []string{"bin/mamba", "condabin/mamba", "Scripts/mamba.exe", "Library/bin/mamba.exe", "bin/mamba.exe"} {
 		path := filepath.Join(prefix, name)
 		if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() {
@@ -68,117 +68,95 @@ func mambaInBase(conda string) string {
 	return ""
 }
 
-func checkCondaPlugins(conda, rc, version string) error {
-	prefix := filepath.Dir(filepath.Dir(conda))
-	metadata := filepath.Join(prefix, "conda-meta")
-	// A standalone launcher can lack a conventional prefix. Its own stderr
-	// is still checked during --version and every transaction.
-	if _, err := os.Stat(metadata); os.IsNotExist(err) {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), condaProbeTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, conda, "info", "--json")
-	cmd.Env = cleanCondaEnvironment(os.Environ(), rc)
-	cmd.WaitDelay = time.Second
-	var diagnostic bytes.Buffer
-	cmd.Stderr = &diagnostic
-	data, err := cmd.Output()
-	if ctx.Err() == context.DeadlineExceeded {
-		return fmt.Errorf("E_UPDATE_PROBE_TIMEOUT")
-	}
-	if condaPluginError.Match(diagnostic.Bytes()) {
-		return condaPlugin
-	}
-	if err != nil {
-		return fmt.Errorf("E_UPDATE_PROBE_COMMAND")
-	}
-	var info struct {
-		Version string `json:"conda_version"`
-		Solver  struct {
-			UserAgent string `json:"user_agent"`
-		}
-	}
-	if json.Unmarshal(data, &info) != nil || info.Version != version {
-		return fmt.Errorf("E_UPDATE_PROBE_FORMAT")
-	}
-	for _, field := range strings.Fields(info.Solver.UserAgent) {
-		name, v, _ := strings.Cut(field, "/")
-		if name != "conda-libmamba-solver" && name != "libmambapy" {
-			continue
-		}
-		records, err := filepath.Glob(filepath.Join(metadata, name+"-[0-9]*.json"))
-		if err != nil || len(records) > 1 || len(records) == 1 && !strings.HasPrefix(filepath.Base(records[0]), name+"-"+v+"-") {
-			return condaPlugin
-		}
-	}
-	return nil
-}
-
 // A release tag and a package reachable through the configured channels are
 // distinct. Ask the actual base solver for a strict upgrade with pins intact.
-func condaSolve(ctx context.Context, conda, rc string, specs []string, dryRun, reuseIndex bool) (condaPlan, error) {
+func condaSolve(ctx context.Context, conda, rc string, specs []string, stage string) (condaPlan, CondaDiagnostic, error) {
 	args := append([]string{"install", "-n", "base", "-y", "--json"}, specs...)
-	if dryRun {
+	if stage != "apply" {
 		args = append(args, "--dry-run")
 	}
-	if reuseIndex {
+	if stage != "preview" {
 		args = append(args, "--use-index-cache")
 	}
 	cmd := exec.CommandContext(ctx, conda, args...)
 	cmd.Env = cleanCondaEnvironment(os.Environ(), rc)
-	cmd.WaitDelay = time.Second
-	var diagnostic bytes.Buffer
-	cmd.Stderr = &diagnostic
-	data, err := cmd.Output()
+	data, stderr, d, err := runCondaCommand(ctx, cmd, stage)
 	var plan condaPlan
-	if dryRun && ctx.Err() == context.DeadlineExceeded {
-		return plan, condaTimeout
+	failure := condaInvalidPlan
+	if stage == "apply" {
+		failure = condaApplyFailed
 	}
-	if condaPluginError.Match(diagnostic.Bytes()) {
-		return plan, condaPlugin
-	}
-	if json.Unmarshal(data, &plan) != nil || err != nil || !plan.Success {
-		if !dryRun {
-			return plan, condaApplyFailed
-		}
+	// A killed process or a partial document is never a confirmed dependency
+	// conflict, even when a recognized exception name was decoded first.
+	switch {
+	case d.Reason == "timeout":
+		return plan, d, condaTimeout
+	case d.Reason == "start" || d.Reason == "signal":
+		return plan, d, failure
+	case condaPluginError.Match(stderr):
+		d.Reason = "plugin"
+		return plan, d, condaPlugin
+	case err != nil && len(bytes.TrimSpace(data)) == 0:
+		return plan, d, failure
+	case json.Unmarshal(data, &plan) != nil:
+		d.Reason = "invalid_json"
+	case plan.Exception != "":
 		switch plan.Exception {
 		case "LibMambaUnsatisfiableError", "UnsatisfiableError", "SpecsConfigurationConflictError":
-			return plan, condaConflict
+			d.Reason = "constraints"
+			if stage != "apply" {
+				failure = condaConflict
+			}
 		case "PackagesNotFoundError", "ResolvePackageNotFound":
-			return plan, condaNoCandidate
+			d.Reason = "no_candidate"
+			if stage != "apply" {
+				failure = condaNoCandidate
+			}
+		case "CondaHTTPError":
+			d.Reason = "http"
 		default:
-			return plan, condaInvalidPlan
+			d.Reason = "other"
 		}
+	case err != nil:
+		return plan, d, failure
+	case !plan.Success:
+		d.Reason = "missing_success"
+	default:
+		return plan, d, nil
 	}
-	return plan, nil
+	return plan, d, failure
 }
 
-func canUpdatePeer(c Config, peer string, now time.Time) bool {
+func condaPeerPolicy(c Config, peer string, now time.Time) string {
 	if os.Getenv("ENVPILOT_UPDATE_ORIGIN") != "automatic" {
-		return true
+		return "manual"
 	}
 	policy := c.Updates.forComponent(peer)
-	if !containsComponent(c.Updates.Components, peer) || !policy.AutoApply || !inUpdateWindow(policy, now) {
-		return false
+	switch {
+	case !containsComponent(c.Updates.Components, peer):
+		return "disabled"
+	case !policy.AutoApply:
+		return "check_only"
+	case !inUpdateWindow(policy, now):
+		return "outside_window"
 	}
 	state, err := readUpdateState(c.SourcePath)
 	if err != nil {
-		return false
+		return "unavailable"
 	}
 	for _, r := range state.Results {
-		if r.Component == peer {
-			return !now.Before(dueAt(r, policy, now))
+		if r.Component == peer && now.Before(dueAt(r, policy, now)) {
+			return "not_due"
 		}
 	}
-	return true
+	return "due"
 }
 
 // Supply version floors for already installed companions only. This lets an
 // older Mamba and solver move together without relaxing user pins or removing
 // Python libraries still needed by packages outside Conda's dependency graph.
 func condaBaseSpecs(conda string) ([]string, error) {
-	dir := filepath.Join(filepath.Dir(filepath.Dir(conda)), "conda-meta")
+	dir := filepath.Join(condaBasePrefix(conda), "conda-meta")
 	files, err := os.ReadDir(dir)
 	if err != nil && !os.IsNotExist(err) {
 		return nil, condaInvalidPlan
@@ -276,6 +254,51 @@ func (plan condaPlan) identity() string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(changes, "\n"))))
 }
 
+// Only include stable labels in logs; raw solver output often contains
+// authentication-bearing channel URLs or the contents of .condarc.
+func recordCondaTransaction(c Config, id, component string, diagnostics []CondaDiagnostic, progress io.Writer) {
+	if id != "" && len(diagnostics) > 0 {
+		if err := appendCondaHistory(c, id, component, diagnostics); err != nil {
+			fmt.Fprintln(progress, Text(c.Language, "Could not save Conda diagnostics.", "无法保存 Conda 诊断信息。"))
+		}
+	}
+}
+
+func transactionVersion(path, name, stage, want string, diagnostics *[]CondaDiagnostic) (string, error) {
+	actual, err := componentVersionAtDiagnostic(path, name, diagnostics)
+	d := &(*diagnostics)[len(*diagnostics)-1]
+	d.Stage = stage
+	if errors.Is(err, condaPlugin) {
+		return "", err
+	}
+	if err != nil || !stableVersion.MatchString(actual) {
+		return "", condaVerifyFailed
+	}
+	if want != "" && actual != want {
+		d.Reason = "version_mismatch"
+		return "", condaVerifyFailed
+	}
+	return actual, nil
+}
+
+// Never accept a cached health check as proof that it is safe to write
+// base. Standalone launchers lacking metadata are for manual use only.
+func transactionPlugins(conda, rc, version, stage string, diagnostics *[]CondaDiagnostic) error {
+	err := checkCondaPluginsDiagnostic(conda, rc, version, diagnostics)
+	d := &(*diagnostics)[len(*diagnostics)-1]
+	d.Stage = stage
+	if errors.Is(err, condaPlugin) {
+		return err
+	}
+	if err != nil || (d.Reason == "no_metadata" && os.Getenv("ENVPILOT_UPDATE_ORIGIN") == "automatic") {
+		return condaVerifyFailed
+	}
+	if d.Reason == "no_metadata" {
+		d.Reason = "skipped_manual"
+	}
+	return nil
+}
+
 // CondaTransaction prints the private, non-secret confirmation token on
 // stdout. Human progress goes to stderr so both installers can capture it.
 func CondaTransaction(c Config, args []string, out, progress io.Writer) error {
@@ -288,76 +311,107 @@ func CondaTransaction(c Config, args []string, out, progress io.Writer) error {
 		name == "mamba" && tool != mambaInBase(conda) {
 		return condaInvalidPlan
 	}
+	var diagnostics []CondaDiagnostic
+	defer func() {
+		recordCondaTransaction(c, os.Getenv("ENVPILOT_HISTORY_ID"), name, diagnostics, progress)
+	}()
 	issue := func(err error) error {
 		var code CondaIssue
 		if !errors.As(err, &code) {
 			return err
 		}
+		writeCondaDiagnostics(progress, lang, diagnostics)
 		reason := condaIssues[code]
 		return fmt.Errorf("%w: %s", err, Text(lang, reason.en, reason.zh))
 	}
-	current, err := componentVersionAt(tool, name)
-	if errors.Is(err, condaPlugin) {
+	current, err := transactionVersion(tool, name, "version", "", &diagnostics)
+	if err != nil {
 		return issue(err)
-	}
-	if err != nil || !stableVersion.MatchString(current) {
-		return issue(condaVerifyFailed)
 	}
 	peer, peerPath := "mamba", mambaInBase(conda)
 	if name == "mamba" {
 		peer, peerPath = "conda", conda
 	}
+	apply := len(args) == 5
+	stage := "preview"
+	if apply {
+		stage = "recheck"
+	}
 	beforePeer := ""
-	allowPeer := canUpdatePeer(c, peer, time.Now())
+	peerPolicy := "absent"
+	if peerPath != "" {
+		beforePeer, err = transactionVersion(peerPath, peer, "peer_version", "", &diagnostics)
+		if err != nil {
+			return issue(err)
+		}
+	}
+	spec := name + ">" + current
+	if apply {
+		parts := strings.Split(args[4], ":")
+		if len(parts) != 4 || parts[0] != current || !newerVersion(parts[1], current) || !condaBuild.MatchString(parts[2]) {
+			diagnostics = append(diagnostics, CondaDiagnostic{Stage: stage, Reason: "invalid_plan"})
+			return issue(condaInvalidPlan)
+		}
+		spec = name + "=" + parts[1] + "=" + parts[2]
+		condaVersion := current
+		if peer == "conda" {
+			condaVersion = beforePeer
+		}
+		if err := transactionPlugins(conda, rc, condaVersion, "plugins", &diagnostics); err != nil {
+			return issue(err)
+		}
+	} else {
+		fmt.Fprintln(progress, Text(lang, "Checking base dependencies for", "正在检查 base 依赖，目标为"), spec)
+	}
 	specs, err := condaBaseSpecs(conda)
 	if err != nil {
+		diagnostics = append(diagnostics, CondaDiagnostic{Stage: stage, Reason: "metadata"})
 		return issue(err)
 	}
 	if peerPath != "" {
-		beforePeer, err = componentVersionAt(peerPath, peer)
-		if errors.Is(err, condaPlugin) {
-			return issue(err)
-		}
-		if err != nil {
-			return issue(condaVerifyFailed)
-		}
+		peerPolicy = condaPeerPolicy(c, peer, time.Now())
+	}
+	allowPeer := peerPolicy == "manual" || peerPolicy == "due"
+	if peerPath != "" {
 		op := ">="
 		if !allowPeer {
 			op = "=="
 		}
 		specs = append(specs, peer+op+beforePeer)
 	}
-	apply := len(args) == 5
-	spec := name + ">" + current
-	if apply {
-		parts := strings.Split(args[4], ":")
-		if len(parts) != 4 || parts[0] != current || !newerVersion(parts[1], current) || !condaBuild.MatchString(parts[2]) {
-			return issue(condaInvalidPlan)
-		}
-		spec = name + "=" + parts[1] + "=" + parts[2]
-	} else {
-		fmt.Fprintln(progress, Text(lang, "Checking base dependencies for", "正在检查 base 依赖，目标为"), spec)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	specs = append([]string{spec}, specs...)
-	plan, err := condaSolve(ctx, conda, rc, specs, true, apply)
+	plan, d, err := condaSolve(ctx, conda, rc, specs, stage)
+	d.PeerPolicy = peerPolicy
+	diagnostics = append(diagnostics, d)
 	if err != nil {
 		return issue(err)
 	}
+	solve := &diagnostics[len(diagnostics)-1]
 	if !apply {
 		if err := plan.print(progress, lang); err != nil {
+			solve.Reason = "invalid_plan"
 			return issue(condaInvalidPlan)
 		}
 	}
 	target, err := plan.candidate(name, current)
 	if err != nil {
+		switch err {
+		case condaBaseChange:
+			solve.Reason = "base_change"
+		case condaNoCandidate:
+			solve.Reason = "no_candidate"
+		default:
+			solve.Reason = "invalid_plan"
+		}
 		return issue(err)
 	}
 	expectedPeer := beforePeer
 	for _, p := range plan.Actions.Link {
 		if p.Name == peer {
 			if !allowPeer || (p.Version != beforePeer && !newerVersion(p.Version, beforePeer)) {
+				solve.Reason = "base_change"
 				return issue(condaBaseChange)
 			}
 			expectedPeer = p.Version
@@ -369,6 +423,7 @@ func CondaTransaction(c Config, args []string, out, progress io.Writer) error {
 		return nil
 	}
 	if args[4] != token {
+		solve.Reason = "plan_changed"
 		return issue(condaInvalidPlan)
 	}
 	peerEvent := ""
@@ -379,12 +434,14 @@ func CondaTransaction(c Config, args []string, out, progress io.Writer) error {
 		}
 	}
 	// Let Conda complete or roll back its own transaction once writes begin.
-	result, err := condaSolve(context.Background(), conda, rc, specs, false, true)
+	result, applied, err := condaSolve(context.Background(), conda, rc, specs, "apply")
 	if err == nil && len(result.Actions.Link)+len(result.Actions.Unlink) > 0 && result.identity() != plan.identity() {
+		applied.Reason = "plan_changed"
 		err = condaVerifyFailed
 	}
+	diagnostics = append(diagnostics, applied)
 	if err == nil {
-		err = verifyCondaTransaction(conda, rc, name, tool, target.Version, peer, peerPath, expectedPeer)
+		err = verifyCondaTransaction(conda, rc, name, tool, target.Version, peer, peerPath, expectedPeer, &diagnostics)
 	}
 	if peerEvent != "" {
 		exit := 0
@@ -392,6 +449,7 @@ func CondaTransaction(c Config, args []string, out, progress io.Writer) error {
 		if errors.As(err, &code) {
 			exit = int(code)
 		}
+		recordCondaTransaction(c, peerEvent, peer, diagnostics, progress)
 		if finishErr := FinishUpdateHistory(c, "", peerEvent, strconv.Itoa(exit)); finishErr != nil && err == nil {
 			return finishErr
 		}
@@ -403,24 +461,18 @@ func CondaTransaction(c Config, args []string, out, progress io.Writer) error {
 	return nil
 }
 
-func verifyCondaTransaction(conda, rc, name, tool, expected, peer, peerPath, expectedPeer string) error {
-	for _, check := range []struct{ name, path, want string }{{name, tool, expected}, {peer, peerPath, expectedPeer}} {
+func verifyCondaTransaction(conda, rc, name, tool, expected, peer, peerPath, expectedPeer string, diagnostics *[]CondaDiagnostic) error {
+	for _, check := range []struct{ name, path, want, stage string }{{name, tool, expected, "verify"}, {peer, peerPath, expectedPeer, "verify_peer_version"}} {
 		if check.path == "" {
 			continue
 		}
-		actual, err := componentVersionAt(check.path, check.name)
-		if errors.Is(err, condaPlugin) {
+		actual, err := transactionVersion(check.path, check.name, check.stage, check.want, diagnostics)
+		if err != nil {
 			return err
 		}
-		if err != nil || actual != check.want {
-			return condaVerifyFailed
-		}
 		if check.name == "conda" {
-			if err := checkCondaPlugins(conda, rc, actual); err != nil {
-				if errors.Is(err, condaPlugin) {
-					return err
-				}
-				return condaVerifyFailed
+			if err := transactionPlugins(conda, rc, actual, "verify_plugins", diagnostics); err != nil {
+				return err
 			}
 		}
 	}

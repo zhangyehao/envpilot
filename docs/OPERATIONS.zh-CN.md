@@ -10,6 +10,8 @@
 
 维护者发布前更新 VERSION 和 CHANGELOG，完成 Bash、PowerShell、Go、ShellCheck 和工作流检查，再发布不可变标签。两端 main 和标签必须一致。GitHub App 只需要本仓库 Contents/Pull requests 读写权限；私钥放在 ENVPILOT_APP_PRIVATE_KEY，App ID 放在 ENVPILOT_APP_ID 变量。
 
+测试按触发提交检出，避免排队期间分支被删除或移动。macOS 默认在 `macos-26-intel` 上执行并交叉构建 ARM64。遇到 GitHub 运行机器长时间无法分配，可将仓库变量 `ENVPILOT_MACOS_RUNNER` 设为可用的 macOS 标签，再重试失败的作业，保留三平台验收。
+
 ## 发布和 Gitee 附件额度
 
 1. 更新 `VERSION` 及 `CHANGELOG.md` 中对应版本的中英文说明。CI 同时核验固定的旧 Codex 和当前提交 `manifests/codex.json` 指定的候选稳定版，下载对应官方 Linux 包，校验其独立 SHA-256，并测试真实服务的停止、重启与握手。缓存更新会在临时目录内核对两个 Mihomo 压缩包和两份 GeoIP 数据的上游摘要，再替换本地缓存。发布前在仓库根目录执行 `python scripts/update-mihomo-cache.py --strict` 可离线复核。

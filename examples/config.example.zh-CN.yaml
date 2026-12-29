@@ -84,8 +84,13 @@ conda:
   distribution: miniconda
   # preserve 保留已有 .condarc；template 在预览差异后应用 envpilot 模板。
   condarc_policy: preserve
-  # 已有 Conda 安装目录；留空自动寻找。
+  # 已有 Conda 安装目录；留空自动寻找。指定后不会改查其他发行版。
   prefix: ""
+  # full 每次检查插件。共享存储较慢时可设 light，复用同一节点、同一配置下的成功结果。
+  # 首次巡检、base 或相关包变化、上次深检失败及安装前后仍完整校验。
+  probe_mode: full
+  # light 模式下，间隔指定天数后的首次巡检会完整检查（整数 1–365）。
+  full_probe_interval_days: 7
 
 # Codex 配置、认证与会话存放在持久 home 中。
 codex:

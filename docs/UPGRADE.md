@@ -2,7 +2,9 @@
 
 [简体中文](UPGRADE.zh-CN.md)
 
-## Getting an older updater to 0.7.0
+## Getting an older updater to 0.8.0
+
+For 0.7.0, preserve local patches and take an `envpilot snapshot` before upgrading. Once the old updater exits, run `envpilot config validate` and `envpilot config migrate --preview`. New `conda.probe_mode` and `conda.full_probe_interval_days` settings default to `full` and `7`. If keys are still missing, review the preview and run `envpilot config migrate --yes`. No need to register the same scheduler path again.
 
 Run as the original account on the scheduler host. Keep passing the original `--config PATH` if you use a custom file. Source installs read stable tags from their checkout's `origin`. Packages use `install.release_source`. Start with the registered command in either case:
 
@@ -20,10 +22,10 @@ envpilot self-update
 
 Without a working modern Git, follow “Update an existing source checkout” below to fast-forward manually, then run `bash envpilot.sh apply-shell`. If the repository is unreachable, download the package for the server's architecture and its checksum file on a connected host, transfer both and resume at the verification step below. `E_UPDATE_DIRTY`, `E_UPDATE_DIVERGED` and `E_UPDATE_RELEASE` indicate local edits, a checkout that cannot fast-forward, or a tag/`VERSION` problem respectively. Inspect `git status` and `git log -1`; avoid force-resetting or replacing tags.
 
-**0.3.0 has no `self-update`**. Download the new bridge outside the existing Git checkout and pass its path as the argument. For Gitee, use `https://gitee.com/zhangyehao0422/envpilot/raw/v0.7.0/scripts/upgrade.sh` and set `ENVPILOT_RELEASE_SOURCE=gitee` for the upgrade. The bridge backs up files before fast-forwarding to the newest stable release on `origin`.
+**0.3.0 has no `self-update`**. Download the new bridge outside the existing Git checkout and pass its path as the argument. For Gitee, use `https://gitee.com/zhangyehao0422/envpilot/raw/v0.8.0/scripts/upgrade.sh` and set `ENVPILOT_RELEASE_SOURCE=gitee` for the upgrade. The bridge backs up files before fast-forwarding to the newest stable release on `origin`.
 
 ```bash
-curl -fL --retry 3 https://raw.githubusercontent.com/zhangyehao/envpilot/v0.7.0/scripts/upgrade.sh \
+curl -fL --retry 3 https://raw.githubusercontent.com/zhangyehao/envpilot/v0.8.0/scripts/upgrade.sh \
   -o "$HOME/envpilot-upgrade.sh" &&
   bash "$HOME/envpilot-upgrade.sh" "$HOME/envpilot"
 ```
@@ -130,12 +132,12 @@ Run `bash envpilot.sh ...` inside the checkout, or use `bash "$HOME/envpilot/env
 
 ## Upgrade using a platform package (Linux/macOS)
 
-This downloads the fixed 0.7.0 release for your OS and architecture, verifies SHA-256, and extracts to a new directory. The package includes the configuration helper and leaves the old checkout available:
+This downloads the fixed 0.8.0 release for your OS and architecture, verifies SHA-256, and extracts to a new directory. The package includes the configuration helper and leaves the old checkout available:
 
 ```bash
 (
   set -eu
-  version=0.7.0
+  version=0.8.0
   case "$(uname -s)" in Linux) os=linux ;; Darwin) os=darwin ;; *) echo 'Select a package for your OS'; exit 1 ;; esac
   case "$(uname -m)" in x86_64|amd64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; armv7l) arch=armv7 ;; *) echo 'Unsupported architecture'; exit 1 ;; esac
   asset="envpilot-$version-$os-$arch.tar.gz"
@@ -157,7 +159,7 @@ This downloads the fixed 0.7.0 release for your OS and architecture, verifies SH
 After all commands succeed, enter the extracted directory. If it already exists, inspect its contents instead of overwriting it:
 
 ```bash
-cd "$HOME/.local/share/envpilot/releases/envpilot-0.7.0"
+cd "$HOME/.local/share/envpilot/releases/envpilot-0.8.0"
 ```
 
 ## Register the command and apply configuration

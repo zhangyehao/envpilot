@@ -1,7 +1,6 @@
 package config
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -132,6 +131,10 @@ func installedComponent(c Config, component string) (string, error) {
 }
 
 func componentVersionAt(path, component string) (string, error) {
+	return componentVersionAtDiagnostic(path, component, nil)
+}
+
+func componentVersionAtDiagnostic(path, component string, diagnostics *[]CondaDiagnostic) (string, error) {
 	arg := "--version"
 	if component == "tmux" {
 		arg = "-V"
@@ -144,7 +147,11 @@ func componentVersionAt(path, component string) (string, error) {
 	if conda {
 		timeout = condaProbeTimeout
 	}
-	b, err := probeVersionOutput(path, arg, timeout, conda)
+	d := CondaDiagnostic{Stage: "version", Reason: "command"}
+	if conda && diagnostics != nil {
+		defer func() { *diagnostics = append(*diagnostics, d) }()
+	}
+	b, err := probeOutput(path, arg, timeout, conda, &d)
 	if err != nil {
 		return "", err
 	}
@@ -154,6 +161,7 @@ func componentVersionAt(path, component string) (string, error) {
 				return fields[2], nil
 			}
 		}
+		d.Reason = "invalid_version"
 		return "", fmt.Errorf("E_UPDATE_PROBE_FORMAT")
 	}
 	match := toolVersion.FindStringSubmatch(string(b))
@@ -187,6 +195,10 @@ func cleanCondaEnvironment(env []string, condarc string) []string {
 }
 
 func probeVersionOutput(path, arg string, timeout time.Duration, conda bool) ([]byte, error) {
+	return probeOutput(path, arg, timeout, conda, &CondaDiagnostic{Stage: "version"})
+}
+
+func probeOutput(path, arg string, timeout time.Duration, conda bool, d *CondaDiagnostic) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, arg)
@@ -210,17 +222,13 @@ func probeVersionOutput(path, arg string, timeout time.Duration, conda bool) ([]
 		env = append(env, "ENVPILOT_VERSION_EXECUTABLE="+path, "ENVPILOT_VERSION_ARGUMENT="+arg)
 	}
 	cmd.Env = env
-	cmd.WaitDelay = time.Second
-	var diagnostic bytes.Buffer
 	if conda {
-		cmd.Stderr = &diagnostic
+		return runCondaProbe(ctx, cmd, d)
 	}
+	cmd.WaitDelay = time.Second
 	b, err := cmd.Output()
 	if ctx.Err() == context.DeadlineExceeded {
 		return nil, fmt.Errorf("E_UPDATE_PROBE_TIMEOUT")
-	}
-	if conda && condaPluginError.Match(diagnostic.Bytes()) {
-		return nil, condaPlugin
 	}
 	if err != nil {
 		return nil, fmt.Errorf("E_UPDATE_PROBE_COMMAND")

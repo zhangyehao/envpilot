@@ -245,12 +245,13 @@ func refreshScheduleLauncher(path string) error {
 
 type maintenanceReport struct {
 	UpdateState
-	Policy           Updates             `json:"policy"`
-	Host             string              `json:"host"`
-	MaintenanceOwner bool                `json:"maintenance_owner"`
-	Scheduler        schedulerStatus     `json:"scheduler"`
-	NextWindow       time.Time           `json:"next_window"`
-	Network          []sourceObservation `json:"scheduled_network,omitempty"`
+	Transactions     map[string]condaTransactionSummary `json:"last_conda_transactions,omitempty"`
+	Policy           Updates                            `json:"policy"`
+	Host             string                             `json:"host"`
+	MaintenanceOwner bool                               `json:"maintenance_owner"`
+	Scheduler        schedulerStatus                    `json:"scheduler"`
+	NextWindow       time.Time                          `json:"next_window"`
+	Network          []sourceObservation                `json:"scheduled_network,omitempty"`
 }
 
 func firstInstallationWindow(c Config, host string, now time.Time) time.Time {
@@ -267,7 +268,8 @@ func firstInstallationWindow(c Config, host string, now time.Time) time.Time {
 }
 
 func printMaintenance(c Config, path, format string, state UpdateState) error {
-	if err := includeInstallationHistory(c, &state); err != nil {
+	transactions := make(map[string]condaTransactionSummary)
+	if err := includeInstallationHistory(c, &state, transactions); err != nil {
 		return err
 	}
 	names := scheduledNames(c, true)
@@ -283,6 +285,7 @@ func printMaintenance(c Config, path, format string, state UpdateState) error {
 	now := time.Now()
 	host, _ := os.Hostname()
 	report := maintenanceReport{UpdateState: state, Policy: c.Updates, Host: host, MaintenanceOwner: maintenanceOwner(c.Updates.MaintenanceHost, host), Scheduler: inspectScheduler(path, now), NextWindow: firstInstallationWindow(c, host, now)}
+	report.Transactions = transactions
 	observations, err := readScheduledNetwork(path)
 	if err != nil {
 		return err
@@ -399,6 +402,16 @@ func printMaintenance(c Config, path, format string, state UpdateState) error {
 			settings = fmt.Sprintf("%d%s %s–%s", p.IntervalDays, tr("d", "天"), p.WindowStart, p.WindowEnd)
 		}
 		fmt.Printf("  %-12s %-16s %s %s | %s | %s %s / %s %s\n", name, versions, label, v.ErrorCode, settings, tr("success", "最近成功"), updateTime(v.LastSuccess), tr("applied", "安装或刷新"), updateTime(v.LastApplied))
+		if probe := v.CondaProbe; probe != nil {
+			fmt.Printf("    %s | %s: %s | %s: %s | %s: %s %s %s\n", probe.Distribution,
+				tr("version", "版本探测"), probe.VersionStatus, tr("probe", "本次检查"), probe.Mode,
+				tr("last full probe", "最近完整检查"), updateTime(probe.LastFullCheck), probe.LastFullStatus, probe.LastFullError)
+			printCondaDiagnostics(c.Language, probe.Diagnostics)
+		}
+		if t, ok := transactions[name]; ok && (t.Status == "blocked" || t.Status == "failed") {
+			fmt.Printf("    %s: %s %s %s\n", tr("Last base transaction", "上次 base 事务"), updateTime(t.Finished), t.Status, t.ErrorCode)
+			printCondaDiagnostics(c.Language, t.Diagnostics)
+		}
 	}
 	return nil
 }

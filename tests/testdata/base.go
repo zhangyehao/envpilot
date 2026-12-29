@@ -21,6 +21,10 @@ func main() {
 		return
 	}
 	scenario := os.Getenv("TEST_BASE_SCENARIO")
+	if scenario == "http" {
+		fmt.Println(`{"exception_name":"CondaHTTPError","error":"private-channel-fixture"}`)
+		os.Exit(1)
+	}
 	if scenario == "blocked" {
 		fmt.Println(`{"exception_name":"LibMambaUnsatisfiableError"}`)
 		os.Exit(1)

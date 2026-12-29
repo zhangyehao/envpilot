@@ -25,7 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || github.ref }}
+          ref: ${{ inputs.ref || github.sha }}
       - uses: actions/setup-go@v6
         with:
           go-version: '1.27.1'
@@ -83,11 +83,13 @@ jobs:
           mmdblookup --file downloads/geoip.metadb --ip 8.8.8.8
 
   macos:
-    runs-on: macos-latest
+    # The default arm64 pool has repeatedly expired before acquiring a runner.
+    # Keep a native macOS gate and allow a runner change without moving a tag.
+    runs-on: ${{ vars.ENVPILOT_MACOS_RUNNER || 'macos-26-intel' }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || github.ref }}
+          ref: ${{ inputs.ref || github.sha }}
       - uses: actions/setup-go@v6
         with:
           go-version: '1.27.1'
@@ -95,6 +97,7 @@ jobs:
         run: |
           go test ./...
           CGO_ENABLED=0 go build -o bin/envpilot-core ./cmd/envpilot-core
+          CGO_ENABLED=0 GOARCH=arm64 go build -o "$RUNNER_TEMP/envpilot-core-arm64" ./cmd/envpilot-core
       - name: Bash syntax
         run: |
           bash tests/run-tests.sh
@@ -113,7 +116,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || github.ref }}
+          ref: ${{ inputs.ref || github.sha }}
       - uses: actions/setup-go@v6
         with:
           go-version: '1.27.1'

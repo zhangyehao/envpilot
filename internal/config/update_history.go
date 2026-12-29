@@ -20,19 +20,49 @@ import (
 )
 
 type UpdateHistoryEntry struct {
-	SubscriptionBefore string    `json:"subscription_before,omitempty"`
-	Host               string    `json:"host,omitempty"`
-	ConfigPath         string    `json:"config,omitempty"`
-	Scope              string    `json:"scope,omitempty"`
-	ID                 string    `json:"id"`
-	Started            time.Time `json:"started_at"`
-	Finished           time.Time `json:"finished_at,omitempty"`
-	Component          string    `json:"component"`
-	Origin             string    `json:"origin"`
-	Before             string    `json:"before,omitempty"`
-	After              string    `json:"after,omitempty"`
-	Status             string    `json:"status"`
-	ErrorCode          string    `json:"error_code,omitempty"`
+	Diagnostics        []CondaDiagnostic `json:"diagnostics,omitempty"`
+	SubscriptionBefore string            `json:"subscription_before,omitempty"`
+	Host               string            `json:"host,omitempty"`
+	ConfigPath         string            `json:"config,omitempty"`
+	Scope              string            `json:"scope,omitempty"`
+	ID                 string            `json:"id"`
+	Started            time.Time         `json:"started_at"`
+	Finished           time.Time         `json:"finished_at,omitempty"`
+	Component          string            `json:"component"`
+	Origin             string            `json:"origin"`
+	Before             string            `json:"before,omitempty"`
+	After              string            `json:"after,omitempty"`
+	Status             string            `json:"status"`
+	ErrorCode          string            `json:"error_code,omitempty"`
+}
+
+// Preview, recheck and application run in different processes. Append only
+// to the in-progress event opened for this component, node and configuration.
+var eventID = regexp.MustCompile(`^event-[A-Za-z0-9]+\.json$`)
+
+func appendCondaHistory(c Config, id, component string, diagnostics []CondaDiagnostic) error {
+	if id == "" || len(diagnostics) == 0 {
+		return nil
+	}
+	if !eventID.MatchString(id) || (component != "conda" && component != "mamba") {
+		return fmt.Errorf("E_HISTORY_ID")
+	}
+	file := filepath.Join(Dir(), "updates", "history", id)
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	var entry UpdateHistoryEntry
+	if json.Unmarshal(b, &entry) != nil || entry.ID != id || entry.Component != component ||
+		entry.Scope != historyScope(c) || entry.Status != "in_progress" || !entry.Finished.IsZero() {
+		return fmt.Errorf("E_HISTORY_CONFIG")
+	}
+	entry.Diagnostics = append(entry.Diagnostics, diagnostics...)
+	b, err = SafeJSON(entry)
+	if err != nil {
+		return err
+	}
+	return WriteAtomic(file, b, 0600)
 }
 
 func historyScope(c Config) string {
@@ -45,7 +75,7 @@ func historyScope(c Config) string {
 
 // Manual installation events do not pass through the scheduler. Add them to
 // the displayed status without changing when the next scheduled checks are due.
-func includeInstallationHistory(c Config, state *UpdateState) error {
+func includeInstallationHistory(c Config, state *UpdateState, transactions map[string]condaTransactionSummary) error {
 	files, err := filepath.Glob(filepath.Join(Dir(), "updates", "history", "event-*.json"))
 	if err != nil {
 		return err
@@ -55,8 +85,12 @@ func includeInstallationHistory(c Config, state *UpdateState) error {
 	for _, file := range files {
 		var e UpdateHistoryEntry
 		b, err := os.ReadFile(file)
-		if err != nil || json.Unmarshal(b, &e) != nil || e.Scope != scope || e.Finished.IsZero() {
+		if err != nil || json.Unmarshal(b, &e) != nil || e.Scope != scope || e.Finished.IsZero() || e.ID != filepath.Base(file) {
 			continue
+		}
+		if transactions != nil && (e.Component == "conda" || e.Component == "mamba") &&
+			len(e.Diagnostics) != 0 && e.Finished.After(transactions[e.Component].Finished) {
+			transactions[e.Component] = condaTransactionSummary{e.Finished, e.Origin, e.Status, e.ErrorCode, e.Diagnostics}
 		}
 		switch e.Status {
 		case "updated", "installed", "refreshed":
@@ -80,6 +114,16 @@ func includeInstallationHistory(c Config, state *UpdateState) error {
 func historyVersion(c Config, root, name string) string {
 	if name == "subscription" {
 		return ""
+	}
+	// History records version strings. Plugin health is checked by the
+	// transaction itself; reading history must not launch another full probe.
+	if name == "conda" || name == "mamba" {
+		bin, _ := componentTool(c, name)
+		if bin == "" {
+			return ""
+		}
+		v, _ := componentVersionAt(bin, name)
+		return v
 	}
 	v, _ := installedUpdate(c, root, name)
 	return v
@@ -172,7 +216,7 @@ func FinishUpdateHistory(c Config, root, id, exitCode string) error {
 }
 
 func finishUpdateHistory(c Config, root, id, exitCode string, selfOnly bool) error {
-	if !regexp.MustCompile(`^event-[A-Za-z0-9]+\.json$`).MatchString(id) {
+	if !eventID.MatchString(id) {
 		return fmt.Errorf("E_HISTORY_ID")
 	}
 	p := filepath.Join(Dir(), "updates", "history", id)
@@ -293,6 +337,7 @@ func UpdateHistory(c Config, days int, component, format, hostFilter, scopeFilte
 			after = "?"
 		}
 		fmt.Printf("%s  %-9s  %s → %s  [%s/%s]  %s\n", entry.Started.Local().Format("2006-01-02 15:04:05"), entry.Component, before, after, origin, status, entry.Host)
+		printCondaDiagnostics(c.Language, entry.Diagnostics)
 	}
 	if len(entries) == 0 {
 		fmt.Println(Text(c.Language, "No recorded updates in this period.", "此时间范围内没有更新记录。"))

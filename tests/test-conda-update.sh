@@ -33,7 +33,7 @@ test "$CONDARC" = "$HOME/.condarc"
 case "$1" in
     --version) printf 'conda %s\n' "$(cat "$HOME/conda")"; exit 0 ;;
     info)
-        if [ "$SCENARIO" = plugin ] && [ -f "$HOME/applied" ]; then
+        if [ "$SCENARIO" = pre_plugin ] || { [ "$SCENARIO" = plugin ] && [ -f "$HOME/applied" ]; }; then
             echo 'Error while loading conda entry point: conda-anaconda-telemetry (cannot import name private-value)' >&2
         fi
         printf '{"conda_version":"%s"}\n' "$(cat "$HOME/conda")"; exit 0 ;;
@@ -45,6 +45,8 @@ case "$SCENARIO" in
     missing) echo '{"exception_name":"PackagesNotFoundError"}'; exit 1 ;;
     noop) echo '{"success":true}'; exit 0 ;;
     network) echo '{"exception_name":"CondaHTTPError","error":"private-value"}'; exit 1 ;;
+    invalid_json) echo 'private-value'; exit 0 ;;
+    unknown) echo '{"exception_name":"private-value","error":"private-value"}'; exit 1 ;;
 esac
 build=py_0
 if [[ "$*" != *--dry-run* ]]; then
@@ -81,14 +83,32 @@ run_case() {
     fi
     cmp "$tmp/original" "$tmp/.condarc"
     test ! -e "$tmp/wrong-base"
+    if [ "$code" = 79 ]; then
+        "${PYTHON_BIN:-python3}" - "$tmp/cfg/install-report.json" "$2" <<'PY'
+import json, pathlib, sys
+body = pathlib.Path(sys.argv[1]).read_text()
+assert "private-value" not in body
+report = json.loads(body)
+assert report["finished_at"] and len(report["events"]) == 1
+event = report["events"][0]
+assert event["component"] == sys.argv[2] and event["status"] == "failed" and "79" in event["message"]
+PY
+    fi
 }
 run_case conflict mamba 0 E_CONDA_CONSTRAINTS
+run_case conflict mamba 77 E_CONDA_CONSTRAINTS automatic
 run_case missing conda 82 E_CONDA_NO_CANDIDATE automatic
 run_case noop mamba 0 E_CONDA_NO_CANDIDATE
-run_case network conda 79 E_CONDA_PLAN
+run_case network conda 79 E_CONDA_PLAN automatic
+grep -Eq 'preview: http .*exit 1, .*peer: check_only' "$tmp/output"
+run_case invalid_json conda 79 E_CONDA_PLAN
+run_case unknown conda 79 E_CONDA_PLAN
 run_case bad_version mamba 81 E_CONDA_VERIFY
 run_case bad_exit mamba 81 E_CONDA_VERIFY
 run_case drift mamba 79 E_CONDA_PLAN
+grep -Eq 'recheck: plan_changed .*exit 0,' "$tmp/output"
+test ! -e "$tmp/applied"
+run_case pre_plugin mamba 84 E_CONDA_PLUGIN
 test ! -e "$tmp/applied"
 run_case failure mamba 80 E_CONDA_APPLY
 test -e "$tmp/applied"
@@ -106,8 +126,23 @@ test "$(cat "$tmp/mamba")" = 2.10.0
 "${PYTHON_BIN:-python3}" - "$tmp/cfg/updates/history" <<'PY'
 import json, pathlib, sys
 history = [json.loads(p.read_text()) for p in pathlib.Path(sys.argv[1]).glob("event-*.json")]
+assert "private-value" not in json.dumps(history)
 assert {e["component"] for e in history if e["status"] == "updated"} == {"conda", "mamba"}, history
 assert sum(e["status"] == "updated" for e in history) == 2, history
 assert any(e["status"] == "blocked" and e["error_code"] == "E_CONDA_CONSTRAINTS" for e in history)
 assert any(e["status"] == "failed" and e["error_code"] == "E_CONDA_APPLY" for e in history)
+last = [e["diagnostics"][-1] for e in history]
+observations = {(d["stage"], d["reason"], d.get("exit_code")) for d in last}
+assert {
+    ("preview", "http", 1), ("preview", "other", 1), ("preview", "invalid_json", 0),
+    ("preview", "constraints", 1), ("recheck", "plan_changed", 0), ("apply", "exit", 39),
+    ("verify", "version_mismatch", 0), ("plugins", "plugin", 0), ("verify_plugins", "plugin", 0),
+} <= observations, observations
+assert all(d["duration_ms"] >= 0 for d in last)
+assert any(d.get("peer_policy") == "check_only" and d["reason"] == "http" and d["timeout_ms"] > 0 for d in last)
+assert any(d.get("peer_policy") == "manual" and d["reason"] == "plan_changed" for d in last)
+assert any(e["origin"] == "automatic" and e["status"] == "blocked" and e["error_code"] == "E_CONDA_CONSTRAINTS" for e in history)
+updated = next(e for e in history if e["component"] == "mamba" and e["status"] == "updated")
+steps = [d["stage"] for d in updated["diagnostics"]]
+assert steps.index("preview") < steps.index("plugins") < steps.index("recheck") < steps.index("apply") < steps.index("verify_plugins")
 PY

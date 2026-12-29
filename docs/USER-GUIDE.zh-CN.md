@@ -1,4 +1,4 @@
-# EnvPilot 0.7.0 中文用户手册
+# EnvPilot 0.8.0 中文用户手册
 
 [English](USER-GUIDE.md) · [完整配置与注释](../examples/config.example.zh-CN.yaml) · [服务器升级复核](FIELD-CHECKS.zh-CN.md) · [返回首页](../README.md)
 
@@ -276,6 +276,8 @@ envpilot updates check
 ```
 
 确认没有科研任务依赖正在修改的 base 后，交互运行 `envpilot update conda`，先看预演，只想检查时明确输入 `n`。再次核对两个版本，再决定是否运行 `envpilot update mamba`。手动事务可能同时升级两者；自动联动须另一项也到期、允许安装且在窗口内。保留 pin，不为追逐最新标签自动移除包、降级或切换 Python 主次版本。求解器只能选择当前频道实际提供的版本。
+
+共享盘上 `conda --version` 正常、`conda info --json` 偶发超时，可将已有 `conda` 段的 `probe_mode` 改成 `light`。先排查首次完整检查的错误；轻量模式不会跳过失败的插件检查。用 `envpilot updates status --json` 看 `conda_probe`，用 `envpilot updates history --component conda --scope current --json` 看最近一次事务的 `diagnostics`。两者不是同一次操作。
 
 **判断是否真的成功**：看两个 `--version`、`conda info --json` 的标准错误和两项历史。旧版仍可启动不代表更新成功。共享盘每次版本探测可等待 120 秒，单次求解预演最多 5 分钟。插件导入失败即使返回码为 0 也要排查。不要直接删除插件元数据或改写第三方包源码。需要复现约束或回退事务时，见 [Conda 与 Mamba](CONDA-MAMBA.zh-CN.md)。
 

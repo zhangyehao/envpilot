@@ -138,7 +138,13 @@ function Save-Report {
         events = $Script:Events
         finished_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
     }
-    $report | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $Script:ReportFile -Encoding UTF8
+    $temporary = "$Script:ReportFile.$([Guid]::NewGuid().ToString('N')).tmp"
+    try {
+        $report | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $temporary -Encoding UTF8
+        if ([IO.File]::Exists($Script:ReportFile)) {
+            [IO.File]::Replace($temporary, $Script:ReportFile, "$temporary.previous")
+        } else { [IO.File]::Move($temporary, $Script:ReportFile) }
+    } finally { Remove-Item -LiteralPath $temporary, "$temporary.previous" -ErrorAction SilentlyContinue }
 }
 
 function Mark-StateDone { param([string]$Name) "$Name=done:$(Get-Date -Format o)" | Add-Content -LiteralPath $Script:StateFile }
@@ -772,8 +778,10 @@ function Update-BasePackage([string]$Package, [string]$CondaPath, [string]$ToolP
         Invoke-EnvpilotCore conda-preview -- condarc $Template
     }
     $historyId = Invoke-EnvpilotCore history-begin $Package
+    $previousHistory = $env:ENVPILOT_HISTORY_ID
     $historyExit = 1
     try {
+        $env:ENVPILOT_HISTORY_ID = $historyId
         $transaction = @('conda-transaction', '--', $Package, $CondaPath, $ToolPath, $previewConfig)
         $plan = Invoke-EnvpilotCore @transaction
         $beforeVersion = $plan.Split(':')[0]
@@ -796,10 +804,11 @@ function Update-BasePackage([string]$Package, [string]$CondaPath, [string]$ToolP
         $status = if ($blocked) { 'blocked' } else { 'failed' }
         Add-ReportEvent $Package $status "base transaction (code $historyExit)" '' $Condarc $ToolPath
         if ($blocked -and $env:ENVPILOT_UPDATE_ORIGIN -ne 'automatic') { return }
-        Save-Report 'update' $Component
         exit $historyExit
     } finally {
-        Invoke-EnvpilotCore history-finish $historyId ([string]$historyExit)
+        $env:ENVPILOT_HISTORY_ID = $previousHistory
+        try { Invoke-EnvpilotCore history-finish $historyId ([string]$historyExit) }
+        catch { if (!$historyExit) { throw }; Write-Warn 'Could not finish update history.' }
     }
 }
 
@@ -1149,7 +1158,7 @@ env_key = "OPENAI_API_KEY"
     $version = if ($codexCommand) { (& codex --version 2>$null | Out-String).Trim() } else { "" }
     Add-ReportEvent "codex" $action "installed or updated Codex and configured env_key" $version "npm:@openai/codex" $(if ($codexCommand) { $codexCommand.Source } else { "" })
     if ($action -eq 'updated') {
-        try { Invoke-EnvpilotCore codex-models refresh --format text }
+        try { Invoke-EnvpilotCore codex-models after-update --format text }
         catch { Write-Warn 'Could not refresh Codex model information. Run envpilot codex models status.' }
     }
     Mark-StateDone "codex"
@@ -1298,19 +1307,27 @@ function Invoke-Install {
     $names = if ($Component -eq "all") { @("git","python","mihomo","conda","mamba","codex","github","tmux") } else { @($Component) }
     $action = if ($Script:Upgrade) { "update" } else { "install" }
     Start-InstallProgress $action $names
-    foreach ($name in $names) {
-        if ((Test-StateDone $name) -and -not $Script:Upgrade) {
-            Write-Info "Skip ${name}: already marked done. Use update or -Upgrade to re-check versions."
-            Add-ReportEvent $name "skipped" "already marked done"
+    try {
+        foreach ($name in $names) {
+            if ((Test-StateDone $name) -and -not $Script:Upgrade) {
+                Write-Info "Skip ${name}: already marked done. Use update or -Upgrade to re-check versions."
+                Add-ReportEvent $name "skipped" "already marked done"
+                Complete-InstallStage $name
+                continue
+            }
+            if (Test-StateDone $name) { Write-Info "Re-checking installed $name for compatible updates." }
+            $beforeCount = $Script:Events.Count
+            try { Install-One $name }
+            catch {
+                if ($Script:Events.Count -eq $beforeCount) { Add-ReportEvent $name 'failed' 'installer failed' }
+                throw
+            }
             Complete-InstallStage $name
-            continue
         }
-        if (Test-StateDone $name) { Write-Info "Re-checking installed $name for compatible updates." }
-        Install-One $name
-        Complete-InstallStage $name
+    } finally {
+        try { Save-Report $action $Component }
+        catch { Write-Warn 'Could not finish install report.' }
     }
-    $action = if ($Script:Upgrade) { "update" } else { "install" }
-    Save-Report $action $Component
     Write-Info "Install report: $Script:ReportFile"
 }
 

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.8.0 - 2026-12-29
+
+### 中文
+
+- Conda/Mamba 分别记录版本、插件、上游、首次预演、复验、应用和核验结果。用 `envpilot doctor` 和 `envpilot updates history --component conda` 区分超时、HTTP 异常、无效 JSON、依赖冲突和计划变化。
+- 共享存储可选 `conda.probe_mode: light`。默认仍完整检查；轻量模式只复用有效结果，默认 7 天后复查，写入 base 前后仍核验插件。
+- 修复安装失败时报告不完整、退出码丢失的问题。可迁移配置保留告警偏好。
+- Linux 替换 Codex 服务时可沿用已核实的本机 Mihomo 代理。模型检查支持受保护的供应商令牌，核对目标地址，避免升级后重复请求。刷新 GeoIP 缓存。
+
+### English
+
+- Conda and Mamba report probe and transaction stages, timings and sanitized failure reasons. Use `envpilot doctor` and `envpilot updates history --component conda` to distinguish timeouts, HTTP errors, invalid JSON, conflicts and changed plans.
+- Shared storage can opt into `conda.probe_mode: light`. Full checks remain the default. Light mode reuses verified results for up to seven days by default and checks plugins before and after changes.
+- Failed installs keep complete reports and exit codes. Portable settings retain alert preferences.
+- Linux Codex server replacements can reuse a verified local Mihomo proxy. Model checks support protected provider tokens with endpoint matching and avoid duplicate requests after upgrades. Updated GeoIP cache.
+
 ## 0.7.0 - 2026-12-26
 
 ### 中文

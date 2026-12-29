@@ -20,6 +20,10 @@ translated="$(bash "$ROOT/envpilot.sh" plan --lang zh-CN)"
 case "$translated" in *配置文件*) ;; *) exit 1 ;; esac
 case "$translated" in *添加加载块*) ;; *) exit 1 ;; esac
 bash "$ROOT/envpilot.sh" apply --yes --non-interactive
+report="$ENVPILOT_CONFIG_DIR/install-report.json"
+grep -q '"action": "apply"' "$report"
+grep -q '"component": "apply-shell"' "$report"
+grep -q '"finished_at":' "$report"
 cp "$HOME/.bashrc" "$fixture/applied"
 planned="$(bash "$ROOT/envpilot.sh" plan --lang en)"
 case "$planned" in *'loader up to date'*'settings up to date'*) ;; *) exit 1 ;; esac

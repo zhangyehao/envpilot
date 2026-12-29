@@ -53,9 +53,11 @@ type Mihomo struct {
 	GroupOrder          []string  `yaml:"group_order" json:"group_order"`
 }
 type Conda struct {
-	Distribution  string `yaml:"distribution" json:"distribution"`
-	CondarcPolicy string `yaml:"condarc_policy" json:"condarc_policy"`
-	Prefix        string `yaml:"prefix" json:"prefix,omitempty"`
+	Distribution          string `yaml:"distribution" json:"distribution"`
+	CondarcPolicy         string `yaml:"condarc_policy" json:"condarc_policy"`
+	Prefix                string `yaml:"prefix" json:"prefix,omitempty"`
+	ProbeMode             string `yaml:"probe_mode" json:"probe_mode"`
+	FullProbeIntervalDays int    `yaml:"full_probe_interval_days" json:"full_probe_interval_days"`
 }
 type Codex struct {
 	Remote                     bool      `yaml:"remote" json:"remote"`
@@ -185,7 +187,7 @@ func Defaults() Config {
 	for _, name := range Names {
 		policies[name] = ComponentPolicy{}
 	}
-	return Config{Version: 1, Language: "auto", Install: Install{Components: []string{}, Mode: "online", Prefix: "~/software", ReleaseSource: "github"}, Shell: Shell{Enabled: true, Modules: []string{}, Paths: []string{}}, Mihomo: Mihomo{ProxyPort: 42290, APIPort: 60290, SubscriptionNetwork: "auto", Subscription: Reference{File: "~/.config/mihomo/subscription.url"}, GroupOrder: []string{}}, Conda: Conda{Distribution: "miniconda", CondarcPolicy: "preserve"}, Codex: Codex{Home: "~/.codex", ReadyTimeout: 60, ModelContextWindow: 512000, ModelAutoCompactTokenLimit: 450000, APIKey: Reference{Env: "OPENAI_API_KEY"}}, Updates: Updates{Notify: true, AlertAfterWindows: 3, Network: "inherit", Enabled: true, IntervalDays: 3, Components: append([]string{}, Names...), Envpilot: true, WindowStart: "03:00", WindowEnd: "05:00", Timezone: "Local", Policies: policies, Models: RefreshPolicy{Enabled: true, IntervalDays: 3}, Subscription: RefreshPolicy{IntervalDays: 3}}, Secrets: Reference{File: "~/.config/secrets/api.env"}, Env: map[string]string{}}
+	return Config{Version: 1, Language: "auto", Install: Install{Components: []string{}, Mode: "online", Prefix: "~/software", ReleaseSource: "github"}, Shell: Shell{Enabled: true, Modules: []string{}, Paths: []string{}}, Mihomo: Mihomo{ProxyPort: 42290, APIPort: 60290, SubscriptionNetwork: "auto", Subscription: Reference{File: "~/.config/mihomo/subscription.url"}, GroupOrder: []string{}}, Conda: Conda{Distribution: "miniconda", CondarcPolicy: "preserve", ProbeMode: "full", FullProbeIntervalDays: 7}, Codex: Codex{Home: "~/.codex", ReadyTimeout: 60, ModelContextWindow: 512000, ModelAutoCompactTokenLimit: 450000, APIKey: Reference{Env: "OPENAI_API_KEY"}}, Updates: Updates{Notify: true, AlertAfterWindows: 3, Network: "inherit", Enabled: true, IntervalDays: 3, Components: append([]string{}, Names...), Envpilot: true, WindowStart: "03:00", WindowEnd: "05:00", Timezone: "Local", Policies: policies, Models: RefreshPolicy{Enabled: true, IntervalDays: 3}, Subscription: RefreshPolicy{IntervalDays: 3}}, Secrets: Reference{File: "~/.config/secrets/api.env"}, Env: map[string]string{}}
 }
 func Load(path string, overrides map[string]string) (Resolved, error) {
 	if path == "" {
@@ -365,6 +367,12 @@ func Validate(c Config) error {
 	}
 	if c.Conda.CondarcPolicy != "preserve" && c.Conda.CondarcPolicy != "template" {
 		return fmt.Errorf("conda.condarc_policy: use preserve or template")
+	}
+	if c.Conda.ProbeMode != "full" && c.Conda.ProbeMode != "light" {
+		return fmt.Errorf("conda.probe_mode: use full or light")
+	}
+	if c.Conda.FullProbeIntervalDays < 1 || c.Conda.FullProbeIntervalDays > 365 {
+		return fmt.Errorf("conda.full_probe_interval_days: expected 1-365")
 	}
 	if err := validateMaintenance(c.Updates); err != nil {
 		return err
@@ -547,6 +555,8 @@ func Encode(c Config) ([]byte, error) {
 		"mihomo.socks":                         {"Also export all_proxy as SOCKS5 when enabling the proxy.", "启用代理时是否同时导出 SOCKS5 all_proxy。"},
 		"conda.distribution":                   {"miniconda or anaconda; existing environments are preserved.", "miniconda 或 anaconda；保留已有环境。"},
 		"conda.prefix":                         {"Optional existing Conda directory; empty means automatic discovery.", "已有 Conda 目录；留空则自动寻找。"},
+		"conda.probe_mode":                     {"full checks plugins each time; light reuses a successful check for an unchanged base. Updates still verify plugins.", "full 每次检查插件；light 在 base 未变时复用最近的成功检查，安装前后仍完整校验。"},
+		"conda.full_probe_interval_days":       {"In light mode, repeat the full check on the first probe after this many days (1–365).", "light 模式下，间隔指定天数后的首次巡检会完整检查（1–365 天）。"},
 		"codex.remote":                         {"Enable node-local runtime on Linux/macOS/WSL.", "在 Linux/macOS/WSL 启用节点本地运行目录。"},
 		"codex.home":                           {"Persistent configuration, auth and sessions; not the disposable runtime.", "持久保存配置、认证和会话的目录，不是可清理的运行缓存。"},
 		"codex.runtime":                        {"Optional node-local cache root; empty selects a per-user/node location.", "节点本地运行缓存根目录；留空按用户/节点自动选择。"},

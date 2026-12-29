@@ -14,6 +14,44 @@ envpilot update mamba
 
 Windows 原生入口支持安装 Conda 以及更新同一个 base 中已有的 Conda 和 Mamba。首次安装 Mamba 时，在已初始化的 Conda 终端中执行 `conda install -n base mamba`。
 
+## 共享存储上的巡检
+
+0.8.0 默认 `full`：到期时检查版本、插件和上游。同一轮检查中，Conda 和 Mamba 使用同一个未变的 base 时可共用一次 `conda info --json`。若版本查询快而插件导入慢，在主配置**已有的** `conda:` 段合并以下两项，保留原前缀、发行版和频道策略：
+
+```yaml
+conda:
+  probe_mode: light
+  full_probe_interval_days: 7
+```
+
+1. 运行 `envpilot config validate`，再运行 `envpilot updates check`。检查不安装软件，可能访问上游。首次没有有效记录时必须完整检查。
+2. 用 `envpilot doctor` 查看选中的发行版、版本和插件状态。轻量检查仍运行 `--version` 和上游查询，不做求解；`last_full_check` 不应随轻量检查前移。
+3. 上次完整检查失败、安装失败、前缀或相关包记录变化、检查结果过期，都会重新完整检查。7 天表示缓存有效期，并不额外创建定时任务。要立即重查插件，切回 `full` 后运行 `envpilot updates check`。已经登记了同一路径时不用重新登记。
+
+轻量模式只减少常规巡检开销。自动安装不能凭旧的插件检查写入 base。实际执行前后仍检查插件，版本命令成功不能证明插件可用。若有两套发行版，请明确设置 `conda.prefix`，该目录缺少入口时应修复配置，不借用另一套命令。
+
+## 先区分巡检和安装
+
+```bash
+envpilot updates status --json
+envpilot updates history --component conda --scope current --json
+envpilot updates history --component mamba --scope current --json
+```
+
+在 `results[]` 中找对应组件的 `conda_probe`。例如 `version_status=ok`、`last_full_status=failed`、`stage=plugins`、`reason=timeout` 表示已读到版本，随后插件检查超时，尚未执行求解。最近完成的安装事务在 `last_conda_transactions`；完整历史按本机、当前配置筛选，查看其中的 `diagnostics` 数组。
+
+| 阶段和原因 | 下一步 |
+| --- | --- |
+| `version` / `peer_version` | 检查实际入口与完整版本；区分启动失败、退出非零和格式错误。 |
+| `plugins` / `verify_plugins` | 核对 `root_prefix`、插件导入和求解器包记录。前者在写入前，后者在写入后。 |
+| `upstream` | 上游版本检查失败，核对代理、网络和限流，不能推断包依赖冲突。 |
+| `preview / http` | 首次求解遇到 HTTP 异常。先排查有效频道、网络与镜像权限，不要解除 pin。 |
+| `preview / invalid_json` 或 `other` | 结果无法解析或异常无法分类，先在本地复查原始输出，勿公开私有频道和令牌。 |
+| `recheck / plan_changed` | 确认后计划改变，未进入写入阶段，重新预演并核对。 |
+| `apply`、`verify` | 已尝试写入，查看 base 修订和实际版本后再决定是否重试。 |
+
+`exit_code` 是子进程的退出码，例如 HTTP 故障可能为 1，而 EnvPilot 返回 79。另有可用时的 `signal`、`duration_ms`、`timeout_ms` 和 `peak_rss_kib`。收到终止信号不等于已证明内存耗尽。`peer_policy=not_due` 表示另一管理器尚未到期，`check_only` 表示只检查；这解释了手动和自动预演为何可能不同。0.7.0 旧历史没有这些字段，升级后不倒推旧故障的具体原因。
+
 ## 如何判断更新是否成功
 
 `envpilot updates check` 比较上游稳定版，`envpilot update conda` 和 `envpilot update mamba` 通过本机选中的 Conda 求解。上游发布了新版，并不表示所用频道已提供适合本机架构、Python 和依赖的包。

@@ -55,6 +55,14 @@ func TestMihomoLinuxPidFileCannotSubstituteForSocketOwnership(t *testing.T) {
 	if err := verifyMihomoListenerOwner(context.Background(), port, expected, ""); !errors.Is(err, errMihomoUnverifiedOwner) {
 		t.Fatalf("forged pidfile accepted without matching executable: %v", err)
 	}
+	t.Setenv("MIHOMO_RUNTIME_DIR", directory)
+	c := Defaults()
+	c.Mihomo.ProxyPort = port
+	env := map[string]string{}
+	RestoreCodexProxy(env, c, strconv.Itoa(port))
+	if len(env) != 0 {
+		t.Fatal("a listener owned by an unrelated binary was adopted")
+	}
 }
 
 func TestMihomoLinuxMissingPidFileDoesNotHideManagedListener(t *testing.T) {
@@ -73,6 +81,24 @@ func TestMihomoLinuxMissingPidFileDoesNotHideManagedListener(t *testing.T) {
 		t.Fatal(err)
 	}
 	port := listener.Addr().(*net.TCPAddr).Port
+	t.Setenv("MIHOMO_RUNTIME_DIR", directory)
+	c := Defaults()
+	c.Mihomo.ProxyPort = port
+	env := map[string]string{}
+	RestoreCodexProxy(env, c, strconv.Itoa(port+1))
+	if len(env) != 0 {
+		t.Fatal("old proxy setting was transferred to a different configured port")
+	}
+	env["ALL_PROXY"] = "socks5://127.0.0.1:1080"
+	RestoreCodexProxy(env, c, strconv.Itoa(port))
+	if len(env) != 1 || env["ALL_PROXY"] != "socks5://127.0.0.1:1080" {
+		t.Fatal("existing proxy choice did not take precedence")
+	}
+	delete(env, "ALL_PROXY")
+	RestoreCodexProxy(env, c, strconv.Itoa(port))
+	if env["HTTPS_PROXY"] != "http://127.0.0.1:"+strconv.Itoa(port) {
+		t.Fatal("verified proxy missing after replacement")
+	}
 	for _, pid := range []string{"", "999999999", fmt.Sprint(os.Getppid()), "../../not-a-pid"} {
 		if pid != "" {
 			if err := os.WriteFile(filepath.Join(directory, "mihomo.pid"), []byte(pid), 0600); err != nil {

@@ -41,6 +41,8 @@ updates:
 
 `subscription.enabled` 默认关闭。开启后，仅在维护节点的 Mihomo 窗口内调用 `envpilot mihomo update-subscription`，沿用现有下载、校验和已保存的节点选择。订阅引用写在 `mihomo.subscription.file` 或 `mihomo.subscription.env`，不要把 URL 写入策略。此开关可独立于软件自动安装启用。手动 `updates check` 只检查软件和模型，不替换订阅。`models.enabled` 默认开启，每三天对已安装的 Codex 刷新目录。用 `envpilot codex models status` 查看各来源。
 
+从 0.8.0 起，Codex 自动升级或切换旧运行副本后，由本轮模型任务统一刷新一次，不绕过已有失败退避或限流；关闭 `updates.models.enabled` 也会停止手动升级后的隐式刷新。显式 `envpilot codex models refresh` 仍可单独执行。Conda/Mamba 的 [轻量检查和分阶段诊断](CONDA-MAMBA.zh-CN.md) 可区分插件检查与求解，将 `doctor` 的当前状态和历史中的安装结果分开看。
+
 `interval_days` 为 1–365 天，按经过的小时计算，不使用每月日号取模。网络或安装失败后 1 小时重试；等待安装的版本在下一个允许窗口处理。机器离线/关机期间不会安装，恢复运行后继续检查窗口，不在白天补做夜间安装。时区数据随工具打包。
 
 ## 登记定时任务

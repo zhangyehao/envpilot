@@ -194,6 +194,32 @@ echo "[TEST] portable JSON escaping"
     [ "$escaped" = 'path\\value\n\"quoted\"' ]
 )
 
+echo "[TEST] early installer exit publishes one complete report and keeps the original status"
+(
+    fixture="$(mktemp -d)"
+    trap 'rm -rf -- "$fixture"' EXIT
+    report="$fixture/install-report.json"
+    printf '{"previous":true}\n' > "$report"
+    status=0
+    (
+        . "$ROOT/lib/common.sh"
+        EP_CONFIG_DIR="$fixture"
+        EP_REPORT_FILE="$report"
+        ep_report_start update all
+        ep_report_event git skipped 'kept' '' '' $'path\twith\rcontrol'
+        grep -q previous "$report" || exit 92
+        ep_report_pending python
+        exit 37
+    ) || status=$?
+    test "$status" = 37
+    "${PYTHON_BIN:-python3}" - "$report" <<'PY'
+import json,sys
+with open(sys.argv[1]) as f:
+    r = json.load(f)
+assert r["finished_at"] and [(e["component"], e["status"]) for e in r["events"]] == [("git", "skipped"), ("python", "failed")]
+assert r["events"][0]["path"] == "path\twith\rcontrol"
+PY
+)
 echo "[TEST] Git/Python minimum-version fixtures"
 fixture_home="$(mktemp -d)"
 fixture_bin="$(mktemp -d)"

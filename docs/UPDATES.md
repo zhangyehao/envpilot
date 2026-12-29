@@ -41,6 +41,8 @@ Under `policies`, an omitted or null field inherits the global value. Set an exp
 
 Opt in to `subscription.enabled` to run `envpilot mihomo update-subscription` at the specified interval during the Mihomo window. It uses the saved file or environment reference, validates the download and restores valid selections. Keep the URL in the protected reference, outside the policy. Subscription refresh can be enabled independently of automatic package installation. A manual `updates check` does not replace subscriptions. Model checks default to every three days for an installed Codex. Inspect individual catalog sources with `envpilot codex models status`.
 
+After an automatic Codex upgrade or service switch, the scheduled models task handles one refresh, respecting existing backoff and rate limits. Disabling `updates.models.enabled` also skips implicit checks after manual upgrades. Explicit `envpilot codex models refresh` remains available. For [light Conda checks and diagnostic stages](CONDA-MAMBA.md), compare current probes with transaction history separately.
+
 Intervals are 1–365 elapsed days, not day-of-month cron expressions. Failures defer retries by an hour; pending installations wait for an allowed window. A machine that was offline does not install at the wrong time on resuming. Time-zone data is included in the helper.
 
 ## Register scheduling
