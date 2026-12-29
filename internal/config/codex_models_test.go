@@ -169,6 +169,98 @@ func TestModelAuthRejectsImplicitAndSessionCredentials(t *testing.T) {
 	}
 }
 
+func TestModelProviderBearerUsesSelectedProfileAndKeepsSecretsOutOfCache(t *testing.T) {
+	c := modelFixture(t)
+	t.Setenv("OPENAI_API_KEY", "ambient-fixture")
+	writeModelFixture(t, filepath.Join(c.Codex.Home, "auth.json"), `{"auth_mode":"chatgpt","tokens":{"access_token":"session-fixture"}}`)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" || r.Header.Get("Authorization") != "Bearer selected-fixture" {
+			t.Error("unexpected provider request")
+		}
+		fmt.Fprint(w, `{"data":[{"id":"provider-model"}]}`)
+	}))
+	defer srv.Close()
+	c.Codex.BaseURL = srv.URL + "/v1"
+	path := filepath.Join(c.Codex.Home, "config.toml")
+	config := fmt.Sprintf(`profile = "work"
+model_provider = "other"
+[profiles.work]
+model_provider = "selected"
+[model_providers.other]
+experimental_bearer_token = "other-fixture"
+[model_providers.selected]
+base_url = %q
+requires_openai_auth = true
+`, c.Codex.BaseURL)
+	writeModelFixture(t, path, config+"experimental_bearer_token = 'selected-fixture'\n")
+	refresh := func() error {
+		return CodexModelsCommand(c, filepath.Join(c.Codex.Home, "missing-cli"), []string{"refresh"}, "json")
+	}
+	if err := refresh(); err != nil {
+		t.Fatal(err)
+	}
+	cache := modelCachePath(c)
+	state, err := loadModelState(cache)
+	if err != nil || state.Provider.Status != "ok" || state.Provider.LastSuccess == "" || len(state.Provider.Models) != 1 {
+		t.Fatal("provider catalog was not refreshed")
+	}
+	if data, err := os.ReadFile(cache); err != nil || strings.Contains(string(data), "-fixture") {
+		t.Fatal("could not verify secret-free cache")
+	}
+	// An anonymous check of the same provider must not inherit private results.
+	writeModelFixture(t, path, strings.Replace(config, "requires_openai_auth = true", "", 1))
+	c.Install.Mode = "offline"
+	if err := refresh(); err != nil {
+		t.Fatal(err)
+	}
+	anon, err := loadModelState(cache)
+	if err != nil || anon.ProviderKey == state.ProviderKey || anon.Provider.LastSuccess != "" || len(anon.Provider.Models) != 0 {
+		t.Fatal("anonymous cache inherited private models")
+	}
+}
+
+func TestModelProviderBearerGuardsAndExplicitKeyPriority(t *testing.T) {
+	c := modelFixture(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("rejected credential made a network request")
+	}))
+	defer srv.Close()
+	path := filepath.Join(c.Codex.Home, "config.toml")
+	writeModelFixture(t, path, fmt.Sprintf("model_provider='custom'\n[model_providers.custom]\nbase_url=%q\nexperimental_bearer_token='provider-fixture'\n", srv.URL))
+	_, p, status := readProvider(c)
+	if status != "" {
+		t.Fatal(status)
+	}
+	for _, base := range []string{"", srv.URL + "/"} {
+		c.Codex.BaseURL = base
+		if got := providerModels(c, p); got.Status != "provider_auth_endpoint_mismatch" {
+			t.Fatal(got.Status)
+		}
+	}
+	c.Codex.BaseURL = srv.URL
+	for _, mixed := range []modelProvider{{Base: srv.URL, Bearer: p.Bearer, Auth: map[string]any{}}, {Base: srv.URL, Bearer: p.Bearer, GatewayOAuth: map[string]any{}}} {
+		if got := providerModels(c, mixed); got.Status != "provider_auth_unsupported" {
+			t.Fatal(got.Status)
+		}
+	}
+	p.Key = "EP_GATEWAY_KEY"
+	if got := providerModels(c, p); got.Status != "credential_unavailable" {
+		t.Fatal("missing explicit key fell back to the bearer")
+	}
+	t.Setenv(p.Key, "explicit-fixture")
+	if key, status := modelAPIKey(c, p); status != "" || key != "explicit-fixture" {
+		t.Fatal("explicit key lost priority")
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(path, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, status := readProvider(c); status != "credential_unreadable" {
+			t.Fatal("insecure provider config was accepted")
+		}
+	}
+}
+
 func TestScheduledModelFailureIsSpecificAndRecoverable(t *testing.T) {
 	c := modelFixture(t)
 	writeModelFixture(t, c.Secrets.File, "OPENAI_API_KEY=private-key\n")
