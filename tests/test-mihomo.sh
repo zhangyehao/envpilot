@@ -231,6 +231,42 @@ PY
 assert_selection REJECT
 assert_state REJECT
 
+printf '[TEST] a replacement Codex service keeps only its verified loopback proxy\n'
+(
+    unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY no_proxy
+    export CODEX_HOME="$fixture/codex" ENVPILOT_CODEX_RUNTIME_DIR="$fixture/codex-runtime"
+    export ENVPILOT_CODEX_SOURCE_BIN="$fixture/codex-source" ENVPILOT_CODEX_LOAD_SECRETS=0
+    export ENVPILOT_TEST_SERVER="$ROOT/tests/fake-codex-server.py" ENVPILOT_TEST_PYTHON="$(command -v python3)"
+    mkdir -p "$CODEX_HOME" "$ENVPILOT_CODEX_SOURCE_BIN"
+    manager="$ROOT/templates/codex-remote.sh"
+    server="$ENVPILOT_CODEX_SOURCE_BIN/codex"
+    trap 'bash "$manager" stop >/dev/null 2>&1 || true' EXIT
+    cat > "$server" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = --version ]; then echo 'codex-cli 0.153.0'; exit 0; fi
+if [ "${2:-}" = daemon ]; then exit 2; fi
+exec -a codex "$ENVPILOT_TEST_PYTHON" "$ENVPILOT_TEST_SERVER" app-server --listen unix://
+EOF
+    chmod 700 "$server"
+    proxy="http://127.0.0.1:$MIHOMO_PROXY_PORT"
+    pid_file="$CODEX_HOME/app-server-control/envpilot-app-server.pid"
+    OLD_PRIVATE_SENTINEL=must-not-carry HTTP_PROXY="$proxy" HTTPS_PROXY="$proxy" bash "$manager" ready
+    for action in restart repair update reconcile; do
+        old_pid="$(cat "$pid_file")"
+        printf '# %s\n' "$action" >>"$server"
+        bash "$manager" "$action"
+        pid="$(cat "$pid_file")"
+        [ "$pid" != "$old_pid" ]
+        grep -zFxq "HTTPS_PROXY=$proxy" "/proc/$pid/environ"
+        grep -zFxq "http_proxy=$proxy" "/proc/$pid/environ"
+        if grep -zq '^OLD_PRIVATE_SENTINEL=' "/proc/$pid/environ"; then exit 1; fi
+    done
+    HTTPS_PROXY='' bash "$manager" restart
+    grep -zFxq 'HTTPS_PROXY=' "/proc/$(cat "$pid_file")/environ"
+    bash "$manager" restart
+    if grep -ziq '^https\?_proxy=' "/proc/$(cat "$pid_file")/environ"; then exit 1; fi
+)
+
 printf '[TEST] interactive numbered selection through a real terminal\n'
 python3 - "$ROOT/envpilot.sh" "$fixture/interactive.log" <<'PY'
 import errno, json, os, pathlib, pty, select, signal, subprocess, sys, time, urllib.request

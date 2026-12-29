@@ -92,6 +92,12 @@ Since 0.7.0, a provider selected by the default `profile` in `config.toml` takes
 
 An explicit `env_key` takes precedence. For `OPENAI_API_KEY`, `codex.api_key.file` selects a protected key-only file, or `codex.api_key.env` names a variable. Variable lookup checks the process environment, then `secrets.file`. Only the default variable can fall back to the dedicated API key in `$CODEX_HOME/auth.json`. EnvPilot never forwards ChatGPT session tokens, follows provider redirects or saves keys in the model cache. Providers without authentication settings receive anonymous requests.
 
+### Preserve a local proxy during server replacement
+
+On Linux, when `remote restart`, `repair`, `update` or `reconcile` replaces a running app-server, EnvPilot can reuse its HTTP and HTTPS proxy. This applies only to the configured Mihomo port on `127.0.0.1` with an empty or standard loopback bypass list. EnvPilot verifies the old process and the owner of the listening socket. Explicit proxy settings take priority, including an explicitly empty setting.
+
+A cold start has no old process to inspect. Provide the desired environment at startup after a reboot or a separate stop and start. Check the phone connection after a restart. A successful local socket handshake alone does not verify it.
+
 ### The persistent CLI is newer than the running service
 
 On the connected node, run `envpilot codex remote status` and `envpilot codex remote verify`. When they show a mismatch, run `envpilot codex remote reconcile`, then verify again after the idle switch. Since 0.7.0, when cron cannot find `ss` or an older `ps` truncates the command line, Linux can check the actual arguments, owner, Codex home and listening socket through `/proc`. If process information is restricted and ownership remains uncertain, EnvPilot preserves the existing process.

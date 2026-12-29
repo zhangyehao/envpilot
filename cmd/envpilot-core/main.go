@@ -45,6 +45,7 @@ func run(args []string) error {
 	}
 	path, lang, format, root, kind, target := "", "", "json", "", "bash", ""
 	envFile, keyEnv, keyFile := "", "", ""
+	previousProxyPort := ""
 	expectedHome := ""
 	runtimeSource, stageMode := "", "0"
 	historyDays, historyComponent := 30, ""
@@ -65,7 +66,7 @@ func run(args []string) error {
 			break
 		}
 		switch a {
-		case "--config", "--lang", "--format", "--root", "--shell", "--target", "--socket", "--env-file", "--key-env", "--key-file", "--expected-home", "--source", "--stage-mode", "--days", "--component", "--host", "--scope":
+		case "--config", "--lang", "--format", "--root", "--shell", "--target", "--socket", "--env-file", "--key-env", "--key-file", "--expected-home", "--source", "--stage-mode", "--days", "--component", "--host", "--scope", "--inherit-mihomo-port":
 			if i+1 >= len(args) {
 				return fmt.Errorf("%s requires a value", a)
 			}
@@ -91,6 +92,8 @@ func run(args []string) error {
 				expectedHome = args[i]
 			case "--env-file":
 				envFile = args[i]
+			case "--inherit-mihomo-port":
+				previousProxyPort = args[i]
 			case "--key-env":
 				keyEnv = args[i]
 			case "--key-file":
@@ -184,6 +187,11 @@ func run(args []string) error {
 		}
 		if target == "" {
 			return fmt.Errorf("executable target is required")
+		}
+		if previousProxyPort != "" {
+			if resolved, err := config.Load(path, overrides); err == nil {
+				config.RestoreCodexProxy(values, resolved.Config, previousProxyPort)
+			}
 		}
 		environment := []string{}
 		for _, key := range config.SortedKeys(values) {
