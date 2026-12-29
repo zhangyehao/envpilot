@@ -146,6 +146,13 @@ func readProvider(c Config) (providerSelection, modelProvider, string) {
 	if p.Base == "" {
 		return sel, p, "unknown_provider_endpoint"
 	}
+	if p.Key == "" && p.Bearer != "" {
+		// Check the open file we actually parsed, not a second path lookup.
+		st, err := file.Stat()
+		if err != nil || !st.Mode().IsRegular() || CheckSecretPermissions(file.Name(), st) != nil {
+			return sel, p, "credential_unreadable"
+		}
+	}
 	// Consent to use Codex auth is not blanket consent to forward an API
 	// key to any URL. Third-party endpoints must match EnvPilot's selection.
 	if p.RequiresOpenAIAuth && p.Key == "" && p.Bearer == "" && p.GatewayOAuth == nil && p.Auth == nil &&
@@ -155,13 +162,19 @@ func readProvider(c Config) (providerSelection, modelProvider, string) {
 	return sel, p, ""
 }
 
-// Read only the API-key field. Login sessions and external credential helpers
-// belong to Codex; a provider's public /models endpoint must never receive them.
+// Only provider credentials and dedicated API keys belong on /models.
+// Never forward a login session or invoke a credential helper.
 func modelAPIKey(c Config, provider modelProvider) (string, string) {
 	name := provider.Key
 	if name == "" {
-		if provider.Bearer != "" || provider.GatewayOAuth != nil || provider.Auth != nil {
+		if provider.GatewayOAuth != nil || provider.Auth != nil {
 			return "", "provider_auth_unsupported"
+		}
+		if provider.Bearer != "" {
+			if provider.Base == "" || provider.Base != c.Codex.BaseURL {
+				return "", "provider_auth_endpoint_mismatch"
+			}
+			return provider.Bearer, ""
 		}
 		if !provider.RequiresOpenAIAuth {
 			return "", ""
@@ -667,7 +680,12 @@ func CodexModelsCommand(c Config, binary string, args []string, format string) e
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	sel, p, status := readProvider(c)
-	key := sha256.Sum256([]byte(sel.Name + "\x00" + p.Base + "\x00" + p.Key))
+	identity := sel.Name + "\x00" + p.Base + "\x00" + p.Key
+	if p.Key == "" && p.Bearer != "" {
+		// Separate authenticated and anonymous caches without hashing a secret.
+		identity += "\x00provider-bearer"
+	}
+	key := sha256.Sum256([]byte(identity))
 	state := modelState{Checked: now, ProviderID: sel.Name, ProviderKey: fmt.Sprintf("%x", key[:12]), CatalogOverride: sel.Override != ""}
 	prior := old.Provider
 	if state.ProviderKey != old.ProviderKey {

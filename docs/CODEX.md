@@ -88,7 +88,9 @@ Since 0.7.0, a provider selected by the default `profile` in `config.toml` takes
 | `provider_auth_endpoint_mismatch` | A custom provider has `requires_openai_auth = true` but no `env_key`. Verify the destination. Set `env_key` explicitly or match EnvPilot's `codex.base_url` to the provider's exact `base_url`, including path and trailing slash. No default key is sent before this check passes. |
 | `http_401` / `http_403` | For 401, check the selected API key. For 403, check account access to `/models`. Chat and catalog endpoints can have different permissions. |
 | `http_429` | Wait for the provider's rate limit to reset. Check `retry_at` when available. |
-| `chatgpt_session_only` / `provider_auth_unsupported` | ChatGPT-only sessions skip the default OpenAI API-key lookup. External credential helpers are not executed. Check the bundled catalog and `model/list` independently. |
+| `chatgpt_session_only` / `provider_auth_unsupported` | ChatGPT-only sessions skip the default OpenAI API-key lookup. Catalog checks do not run external credential helpers or use gateway OAuth. Check the bundled catalog and `model/list` independently. |
+
+If the selected provider already specifies `experimental_bearer_token` in `config.toml` without `env_key`, `auth` or `gateway_oauth`, EnvPilot uses that token for `/models` only when `codex.base_url` exactly matches the provider's `base_url`, including the path and trailing slash. On Unix, the file must belong to the current user and have mode `600` or `400`. A mismatched endpoint or unsafe permissions prevent the request. An explicit `env_key` never falls back to the token, even if the variable is missing.
 
 An explicit `env_key` takes precedence. For `OPENAI_API_KEY`, `codex.api_key.file` selects a protected key-only file, or `codex.api_key.env` names a variable. Variable lookup checks the process environment, then `secrets.file`. Only the default variable can fall back to the dedicated API key in `$CODEX_HOME/auth.json`. EnvPilot never forwards ChatGPT session tokens, follows provider redirects or saves keys in the model cache. Providers without authentication settings receive anonymous requests.
 

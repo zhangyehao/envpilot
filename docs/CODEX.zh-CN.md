@@ -44,7 +44,9 @@ envpilot codex models status --json
 | `provider_auth_endpoint_mismatch` | 自定义供应商只有 `requires_openai_auth = true`，未设 `env_key`。先核实目标地址；可显式指定 `env_key`，或让 EnvPilot 的 `codex.base_url` 与供应商 `base_url` 完全相同，包括路径和末尾的 `/`。未确认地址前不会发送默认密钥。 |
 | `http_401` / `http_403` | 前者先检查选中的密钥是否有效，后者确认供应商是否允许该账户访问 `/models`。对话可用不代表目录接口可用。 |
 | `http_429` | 供应商限流；若提供 `retry_at`，等到该时间后再试。 |
-| `chatgpt_session_only` / `provider_auth_unsupported` | 仅 ChatGPT 登录时跳过默认 OpenAI 的 API 密钥检查；外部认证工具不会被执行。仍可查看内置目录和 `model/list`。 |
+| `chatgpt_session_only` / `provider_auth_unsupported` | 仅 ChatGPT 登录时跳过默认 OpenAI 的 API 密钥检查。目录查询不会执行外部认证工具，也不会使用网关 OAuth。仍可查看内置目录和 `model/list`。 |
+
+如果所选供应商已在 `config.toml` 中设置 `experimental_bearer_token`，且没有 `env_key`、`auth` 或 `gateway_oauth`，EnvPilot 仅在 `codex.base_url` 与供应商的 `base_url` 完全相同时用该令牌查询 `/models`（包括路径和末尾斜线）。Unix 下该文件须归当前用户所有，权限为 `600` 或 `400`。地址不匹配或文件权限不安全时不会发送请求。显式设置的 `env_key` 即使缺值也不会回退到该令牌。
 
 显式 `env_key` 优先。使用 `OPENAI_API_KEY` 时，`codex.api_key.file` 可指定只存密钥的受保护文件，或用 `codex.api_key.env` 指定变量名。先读进程环境，再查 `secrets.file`。仅默认变量还可回退至 `$CODEX_HOME/auth.json` 的独立 API 密钥字段；不会转发 ChatGPT 会话令牌、跟随接口重定向或把凭据写入模型缓存。供应商既未指定认证也未要求 OpenAI 认证时，只发匿名请求。
 
