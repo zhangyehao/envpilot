@@ -978,13 +978,9 @@ ep_codex_remote_disable()
 ep_codex_remote_cli()
 {
     ep_require_unix_runtime
-    local action="${1:-status}" value="${2:-}" binary=""
+    local action="${1:-status}" value="${2:-}"
     case "$action:$value" in
-        models:status|models:refresh|models:)
-            binary="$(ep_codex_remote_invoke source 2>/dev/null || true)"
-            if [ -n "$binary" ]; then binary="$binary/codex"; fi
-            ep_core codex-models "${value:-status}" --source "$binary" --format "${3:-text}"
-            ;;
+        models:status|models:refresh|models:) ep_codex_models "${value:-status}" "${3:-text}" ;;
         remote:reconcile) ep_codex_remote_invoke reconcile ;;
         remote:enable) ep_codex_remote_enable ;;
         remote:status|remote:) ep_codex_remote_invoke status ;;
@@ -1000,6 +996,18 @@ ep_codex_remote_cli()
         disable:*) ep_codex_remote_disable ;;
         *) ep_die "Usage: envpilot codex remote {status|enable|stage|verify|ready|warm|restart|stop|repair|disable}" ;;
     esac
+}
+
+ep_codex_models()
+{
+    # Scheduled updates have their own models task; only that task should
+    # contact the provider and count failed checks.
+    if [ "$1" = after-update ] && [ "${ENVPILOT_UPDATE_ORIGIN:-manual}" = automatic ]; then return 0; fi
+    local binary
+    binary=""
+    if [ "$1" != status ]; then binary="$(ep_codex_remote_invoke source 2>/dev/null || true)"; fi
+    if [ -n "$binary" ]; then binary="$binary/codex"; fi
+    ep_core codex-models "$1" --source "$binary" --format "$2"
 }
 
 ep_doctor_codex_remote()
@@ -1108,10 +1116,10 @@ ep_install_codex()
         local switch_status=0
         ep_codex_remote_invoke update || switch_status=$?
         if [ "$switch_status" != 0 ]; then
-            ep_codex_remote_cli models refresh text || true
+            ep_codex_models after-update text || true
             return "$switch_status"
         fi
     fi
-    if [ "$action" = updated ]; then ep_codex_remote_cli models refresh text || true; fi
+    if [ "$action" = updated ]; then ep_codex_models after-update text || true; fi
     ep_report_event codex "$action" "preserved the Codex install method and configured env_key" "$EP_CODEX_VERSION" "$install_source" "${EP_CODEX_INSTALLED_BIN:-$EP_CODEX_BIN}"
 }

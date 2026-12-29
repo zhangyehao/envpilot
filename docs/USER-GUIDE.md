@@ -1,4 +1,4 @@
-# EnvPilot 0.7.0 user guide
+# EnvPilot 0.8.0 user guide
 
 [简体中文](USER-GUIDE.zh-CN.md) · [Project home](../README.en.md) · [All settings, with comments](../examples/config.example.en.yaml) · [Command reference](COMMAND.md)
 
@@ -274,6 +274,8 @@ Open a new terminal and run `type -a git python3` and `command -v git`. A manage
 For later upgrades use `envpilot update git` or `envpilot update python`. Git needs working development tools on that machine; use `git.toolchain_bin`, `git.dependency_prefix` and `git.build_jobs` rather than editing generated cron scripts. Python verifies the release digest, permits relative interpreter links inside the installation, and tests the staged interpreter before switching. See [Git and Python](GIT-PYTHON.md) for offline archives and build diagnostics.
 
 ### Conda and Mamba
+
+When `conda --version` works but `conda info --json` is slow, consider `conda.probe_mode: light`. Resolve any initial full-check failure first. Inspect `conda_probe` in `envpilot updates status --json` and transaction `diagnostics` in `envpilot updates history --component conda --scope current --json` separately.
 
 Select the **installation root** with `conda.prefix` when multiple distributions exist. Set `conda.condarc_policy: preserve` to keep an existing `.condarc`. Before updating a shared or important base, check `conda info --base`, `conda list -n base --revisions`, `conda --version` and, if present, `mamba --version`. Record the relevant project locks and a known working base revision separately.
 

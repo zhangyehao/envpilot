@@ -2,7 +2,9 @@
 
 [English](UPGRADE.md)
 
-## 升级到 0.7.0：先让旧版能更新自己
+## 升级到 0.8.0：先让旧版能更新自己
+
+从 0.7.0 升级时先保存现场补丁及配置，执行 `envpilot snapshot`。更新退出后运行 `envpilot config validate`、`envpilot config migrate --preview`。新增 `conda.probe_mode` 和 `conda.full_probe_interval_days` 默认值为 `full` 和 `7`。需要补缺时核对预览后运行 `envpilot config migrate --yes`。无需重新登记同一路径的调度任务。
 
 在登记了定时任务的节点上，用原账号执行。若有自定义配置，所有命令继续带原来的 `--config 路径`。Git 安装从原仓库的 `origin` 读取稳定标签；平台包按 `install.release_source` 下载。两种安装都从原命令开始：
 
@@ -20,10 +22,10 @@ envpilot self-update
 
 没有可用的新版 Git 时，可按下方“更新已有源码仓库”手工快进，再执行 `bash envpilot.sh apply-shell`。没有可访问的仓库时，按“改用平台包升级”在联网机器上下载对应架构的包和校验文件，拷贝到服务器后从校验步骤继续。`E_UPDATE_DIRTY`、`E_UPDATE_DIVERGED`、`E_UPDATE_RELEASE` 分别表示有本地修改、不能快进、稳定标签或 `VERSION` 异常，先检查 `git status` 和 `git log -1`，不要强制重置或覆盖标签。
 
-**0.3.0 没有 `self-update`**。在已有的 Git 安装目录外下载新版桥接脚本，执行时将原仓库路径传给它。使用 Gitee 时，改用 `https://gitee.com/zhangyehao0422/envpilot/raw/v0.7.0/scripts/upgrade.sh`，并给升级命令设置 `ENVPILOT_RELEASE_SOURCE=gitee`。脚本先备份，随后快进到 `origin` 提供的最新稳定标签。
+**0.3.0 没有 `self-update`**。在已有的 Git 安装目录外下载新版桥接脚本，执行时将原仓库路径传给它。使用 Gitee 时，改用 `https://gitee.com/zhangyehao0422/envpilot/raw/v0.8.0/scripts/upgrade.sh`，并给升级命令设置 `ENVPILOT_RELEASE_SOURCE=gitee`。脚本先备份，随后快进到 `origin` 提供的最新稳定标签。
 
 ```bash
-curl -fL --retry 3 https://raw.githubusercontent.com/zhangyehao/envpilot/v0.7.0/scripts/upgrade.sh \
+curl -fL --retry 3 https://raw.githubusercontent.com/zhangyehao/envpilot/v0.8.0/scripts/upgrade.sh \
   -o "$HOME/envpilot-upgrade.sh" &&
   bash "$HOME/envpilot-upgrade.sh" "$HOME/envpilot"
 ```
@@ -130,12 +132,12 @@ git clone https://github.com/zhangyehao/envpilot.git "$HOME/envpilot" && cd "$HO
 
 ## 改用平台包升级（Linux/macOS）
 
-平台包附带匹配的配置工具。下面命令自动选择系统与架构，下载固定的 0.7.0 版本、校验 SHA-256，并解压到新的目录。它们不会覆盖旧源码目录：
+平台包附带匹配的配置工具。下面命令自动选择系统与架构，下载固定的 0.8.0 版本、校验 SHA-256，并解压到新的目录。它们不会覆盖旧源码目录：
 
 ```bash
 (
   set -eu
-  version=0.7.0
+  version=0.8.0
   case "$(uname -s)" in Linux) os=linux ;; Darwin) os=darwin ;; *) echo '请使用匹配系统的平台包'; exit 1 ;; esac
   case "$(uname -m)" in x86_64|amd64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; armv7l) arch=armv7 ;; *) echo '不支持此架构'; exit 1 ;; esac
   asset="envpilot-$version-$os-$arch.tar.gz"
@@ -157,7 +159,7 @@ git clone https://github.com/zhangyehao/envpilot.git "$HOME/envpilot" && cd "$HO
 上一步全部成功后进入解压目录；目标目录已存在时，请先检查原有内容，不要强行覆盖：
 
 ```bash
-cd "$HOME/.local/share/envpilot/releases/envpilot-0.7.0"
+cd "$HOME/.local/share/envpilot/releases/envpilot-0.8.0"
 ```
 
 ## 登记入口并应用配置

@@ -250,17 +250,25 @@ EOF
     chmod 700 "$server"
     proxy="http://127.0.0.1:$MIHOMO_PROXY_PORT"
     pid_file="$CODEX_HOME/app-server-control/envpilot-app-server.pid"
-    OLD_PRIVATE_SENTINEL=must-not-carry HTTP_PROXY="$proxy" HTTPS_PROXY="$proxy" bash "$manager" ready
+    OLD_PRIVATE_SENTINEL=must-not-carry HTTP_PROXY="$proxy" HTTPS_PROXY="$proxy" \
+        ALL_PROXY="socks5h://127.0.0.1:$MIHOMO_PROXY_PORT" NO_PROXY=127.0.0.1,localhost,::1,localhost bash "$manager" ready
     for action in restart repair update reconcile; do
         old_pid="$(cat "$pid_file")"
         printf '# %s\n' "$action" >>"$server"
-        bash "$manager" "$action"
+        ENVPILOT_UPDATE_LOCK_HELD=1 ENVPILOT_UPDATE_ORIGIN=automatic ENVPILOT_MAINTENANCE_ROUTE=direct bash "$manager" "$action"
         pid="$(cat "$pid_file")"
         [ "$pid" != "$old_pid" ]
         grep -zFxq "HTTPS_PROXY=$proxy" "/proc/$pid/environ"
         grep -zFxq "http_proxy=$proxy" "/proc/$pid/environ"
-        if grep -zq '^OLD_PRIVATE_SENTINEL=' "/proc/$pid/environ"; then exit 1; fi
+        if grep -zEq '^(OLD_PRIVATE_SENTINEL|ENVPILOT_UPDATE_LOCK_HELD|ENVPILOT_UPDATE_ORIGIN|ENVPILOT_MAINTENANCE_ROUTE)=' "/proc/$pid/environ"; then exit 1; fi
     done
+    # A mixed proxy or a site bypass list cannot be reduced to one port.
+    for custom in ALL_PROXY=http://127.0.0.1:1 NO_PROXY=localhost,127.0.0.1,::1,private.example; do
+        env HTTP_PROXY="$proxy" HTTPS_PROXY="$proxy" "$custom" bash "$manager" restart
+        bash "$manager" restart
+        if grep -ziq '^https\?_proxy=' "/proc/$(cat "$pid_file")/environ"; then exit 1; fi
+    done
+    HTTP_PROXY="$proxy" HTTPS_PROXY="$proxy" bash "$manager" restart
     HTTPS_PROXY='' bash "$manager" restart
     grep -zFxq 'HTTPS_PROXY=' "/proc/$(cat "$pid_file")/environ"
     bash "$manager" restart

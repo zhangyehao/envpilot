@@ -49,6 +49,8 @@
 | `mihomo.subscription_network` | 订阅下载路径：`auto`（默认，先直连、失败后尝试代理）、`direct` 或 `proxy`；命令行 `--network` 可覆盖。 |
 | `conda.distribution` | `miniconda` 或 `anaconda`。 |
 | `conda.prefix` | 可选的现有 Conda 位置。 |
+| `conda.probe_mode` | `full`（默认）每次完整检查；`light` 仅在同一 base 未变且有有效成功记录时复用插件检查。 |
+| `conda.full_probe_interval_days` | 1–365 天，默认 7。轻量模式下，过期后首次到期巡检执行完整检查。 |
 | `conda.condarc_policy` | `preserve` 默认保留现有 `.condarc`，`template` 预览差异后采用模板。[兼容性判断](CONDA-MAMBA.zh-CN.md) |
 | `codex.remote` | 是否应用 Codex 节点本地运行设置，默认 false。 |
 | `codex.home` | 默认 `~/.codex`。 |

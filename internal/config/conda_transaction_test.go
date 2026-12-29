@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"runtime"
@@ -64,12 +65,20 @@ func TestCondaCompanionSelection(t *testing.T) {
 	t.Setenv("ENVPILOT_UPDATE_ORIGIN", "automatic")
 	c.Updates.AutoApply, c.Updates.Timezone = true, "UTC"
 	now := time.Date(2026, 12, 20, 3, 45, 0, 0, time.UTC)
-	if !canUpdatePeer(c, "mamba", now) || canUpdatePeer(c, "mamba", now.Add(2*time.Hour)) {
+	if condaPeerPolicy(c, "mamba", now) != "due" || condaPeerPolicy(c, "mamba", now.Add(2*time.Hour)) != "outside_window" {
 		t.Fatal("automatic joint upgrades must respect both maintenance windows")
+	}
+	c.SourcePath = filepath.Join(h, "config.yaml")
+	peer := UpdateResult{Component: "mamba", LastAttempt: now.Add(-time.Hour), Status: "current"}
+	if err := writeMaintenanceState(c.SourcePath, UpdateState{Results: []UpdateResult{peer}}); err != nil {
+		t.Fatal(err)
+	}
+	if condaPeerPolicy(c, "mamba", now) != "not_due" {
+		t.Fatal("a recent successful check must keep the companion pinned")
 	}
 	no := false
 	c.Updates.Policies["mamba"] = ComponentPolicy{AutoApply: &no}
-	if canUpdatePeer(c, "mamba", now) {
+	if condaPeerPolicy(c, "mamba", now) != "check_only" {
 		t.Fatal("check-only companion selected for automatic upgrade")
 	}
 }
@@ -103,7 +112,54 @@ fi
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	if _, err := condaSolve(ctx, conda, "", nil, true, false); !errors.Is(err, condaTimeout) {
-		t.Fatal("timed-out solve returned", err)
+	if _, d, err := condaSolve(ctx, conda, "", nil, "preview"); !errors.Is(err, condaTimeout) || d.Reason != "timeout" || d.TimeoutMS <= 0 || d.ExitCode != nil {
+		t.Fatal("timed-out solve returned", err, d)
+	}
+}
+
+func TestCondaSolveProcessObservations(t *testing.T) {
+	base := testHome(t)
+	conda := filepath.Join(base, "bin", "conda")
+	if _, d, err := condaSolve(context.Background(), conda, "", nil, "preview"); !errors.Is(err, condaInvalidPlan) || d.Reason != "start" || d.ExitCode != nil {
+		t.Fatal("failed launch was reported as a child exit", err, d)
+	}
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		return
+	}
+	for _, tc := range []struct {
+		command, reason string
+		signal          int
+	}{
+		{"kill -TERM $$", "signal", 15},
+		{"echo '{\"success\":true}'; exit 17", "exit", 0},
+		{"echo '{\"success\":false,\"error\":\"private-value\"}'", "missing_success", 0},
+		{"echo '{\"exception_name\":\"UnsatisfiableError\",\"actions\":7}'", "invalid_json", 0},
+	} {
+		if err := WriteAtomic(conda, []byte("#!/bin/sh\n"+tc.command+"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		_, d, err := condaSolve(context.Background(), conda, "", nil, "preview")
+		if !errors.Is(err, condaInvalidPlan) || d.Reason != tc.reason || d.Signal != tc.signal || (d.ExitCode == nil) != (tc.signal != 0) {
+			t.Fatal(err, d)
+		}
+		data, err := json.Marshal(d)
+		if err != nil || strings.Contains(string(data), "private-value") {
+			t.Fatal("untrusted output in diagnostics", err)
+		}
+	}
+}
+
+func TestCondaPluginGuardRequiresMetadataForAutomaticWrites(t *testing.T) {
+	conda := filepath.Join(testHome(t), "bin", "conda")
+	var ds []CondaDiagnostic
+	t.Setenv("ENVPILOT_UPDATE_ORIGIN", "automatic")
+	err := transactionPlugins(conda, "", "25.7.0", "plugins", &ds)
+	if !errors.Is(err, condaVerifyFailed) || len(ds) != 1 || ds[0].Reason != "no_metadata" {
+		t.Fatal("unverified automatic write permitted", ds, err)
+	}
+	t.Setenv("ENVPILOT_UPDATE_ORIGIN", "manual")
+	err = transactionPlugins(conda, "", "25.7.0", "plugins", &ds)
+	if err != nil || len(ds) != 2 || ds[1].Reason != "skipped_manual" {
+		t.Fatal("manual launcher check incorrectly treated as verified", ds, err)
 	}
 }

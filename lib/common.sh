@@ -17,6 +17,10 @@ EP_RUN_ID=""
 EP_CONFIG_DIR=""
 EP_STATE_FILE=""
 EP_REPORT_FILE=""
+EP_REPORT_TEMP=""
+EP_REPORT_COMMA=""
+EP_REPORT_PENDING=""
+EP_HISTORY_ID=""
 EP_LOG_FILE=""
 EP_ROLLBACK_LOG=""
 EP_BASELINE_DIR=""
@@ -237,10 +241,31 @@ ep_state_is_done()
 
 ep_json_escape()
 {
-    sed \
-        -e 's/\\/\\\\/g' \
-        -e 's/"/\\"/g' |
-        awk 'NR > 1 { printf "\\n" } { printf "%s", $0 }'
+    # Filenames and tool output may contain tabs, carriage returns or ANSI
+    # escapes. Encode all control bytes even on hosts without jq or Python.
+    LC_ALL=C awk '
+        BEGIN { for (i=1; i<32; i++) escape[sprintf("%c", i)] = sprintf("\\u%04x", i) }
+        NR > 1 { printf "\\n" }
+        { for (i=1; i<=length($0); i++) {
+            c=substr($0,i,1)
+            if (c == "\"" || c == "\\") printf "\\%s", c
+            else if (c in escape) printf "%s", escape[c]
+            else printf "%s", c
+        } }'
+}
+
+ep_finish_on_exit()
+{
+    local status="$1"
+    trap - EXIT
+    if [ -n "$EP_REPORT_TEMP" ]; then
+        if [ "$status" != 0 ] && [ -n "$EP_REPORT_PENDING" ]; then
+            ep_report_event "$EP_REPORT_PENDING" failed "installer exited (code $status)" || true
+        fi
+        ep_report_finish || ep_warn "Could not finish install report"
+    fi
+    if [ -n "$EP_HISTORY_ID" ]; then ep_history_finish "$status" || true; fi
+    exit "$status"
 }
 
 ep_report_start()
@@ -248,12 +273,15 @@ ep_report_start()
     local action="$1"
     local component="$2"
     mkdir -p "$(dirname "$EP_REPORT_FILE")"
-    cat > "$EP_REPORT_FILE" <<EOF
+    EP_REPORT_TEMP="$(mktemp "$EP_CONFIG_DIR/.install-report.XXXXXXXX")"
+    EP_REPORT_COMMA=""
+    EP_REPORT_PENDING=""
+    cat > "$EP_REPORT_TEMP" <<EOF
 {
   "run_id": "$EP_RUN_ID",
   "started_at": "$(ep_iso_now)",
   "action": "$action",
-  "requested_component": "$component",
+  "requested_component": "$(printf '%s' "$component" | ep_json_escape)",
   "mode": "$EP_MODE",
   "prefix": "$(printf '%s' "$EP_PREFIX" | ep_json_escape)",
   "platform": {
@@ -266,7 +294,12 @@ ep_report_start()
   },
   "events": [
 EOF
-    : > "$EP_CONFIG_DIR/.report-comma"
+    trap 'ep_finish_on_exit "$?"' EXIT
+}
+
+ep_report_pending()
+{
+    EP_REPORT_PENDING="$1"
 }
 
 ep_report_event()
@@ -277,10 +310,9 @@ ep_report_event()
     local version="${4:-}"
     local source="${5:-}"
     local path="${6:-}"
-    local comma=""
-    [ -s "$EP_CONFIG_DIR/.report-comma" ] && comma=","
-    cat >> "$EP_REPORT_FILE" <<EOF
-$comma    {
+    [ -n "$EP_REPORT_TEMP" ] || return 0
+    cat >> "$EP_REPORT_TEMP" <<EOF
+$EP_REPORT_COMMA    {
       "component": "$(printf '%s' "$component" | ep_json_escape)",
       "status": "$(printf '%s' "$status" | ep_json_escape)",
       "message": "$(printf '%s' "$message" | ep_json_escape)",
@@ -290,17 +322,21 @@ $comma    {
       "time": "$(ep_iso_now)"
     }
 EOF
-    printf '1' > "$EP_CONFIG_DIR/.report-comma"
+    EP_REPORT_COMMA=","
+    if [ "$EP_REPORT_PENDING" = "$component" ]; then EP_REPORT_PENDING=""; fi
 }
 
 ep_report_finish()
 {
-    cat >> "$EP_REPORT_FILE" <<EOF
+    local tmp="$EP_REPORT_TEMP"
+    [ -n "$tmp" ] || return 0
+    EP_REPORT_TEMP=""
+    cat >> "$tmp" <<EOF || return 1
   ],
   "finished_at": "$(ep_iso_now)"
 }
 EOF
-    rm -f "$EP_CONFIG_DIR/.report-comma"
+    mv -f "$tmp" "$EP_REPORT_FILE"
 }
 
 ep_symlink_or_copy()

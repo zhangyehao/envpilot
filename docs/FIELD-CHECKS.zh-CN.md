@@ -1,4 +1,4 @@
-# 四种 Linux 环境：从现场补丁迁回 EnvPilot 0.7.0
+# 四种 Linux 环境：从现场补丁迁回 EnvPilot 0.8.0
 
 [升级与恢复](UPGRADE.zh-CN.md) · [配置样例](../examples/config.example.zh-CN.yaml) · [更新与告警](UPDATES.zh-CN.md) · [Codex](CODEX.zh-CN.md) · [Git 与 Python](GIT-PYTHON.zh-CN.md)
 
@@ -60,15 +60,15 @@ fi
 | `.git` 目录或文件，工作树干净，当前提交能快进到稳定标签 | `envpilot self-update --config "$cfg"`；旧 Git 先看 D | 从此仓库的 `origin` 取稳定标签；`install.release_source` 不改写 Git 远端。先确认这是预期的仓库与分支。 |
 | 在本地分支提交过修复、工作树有未提交修改，或分叉情况不清楚 | 保留整个旧目录，另装校验过的正式平台包 | `git status` 为空也可能已有私有提交。不要强制重置、拿正式包覆盖旧目录或把临时分支当作正式标签。 |
 | 普通未修改平台包 | `envpilot self-update --config "$cfg"` | 使用 `install.release_source`，校验摘要后切换目录。旧更新器完全退出后用新入口运行 `config validate` 以完成可能延后的迁移。 |
-| 有本地修复的平台包、机器不能访问发行源，或想锁定 0.7.0 | 保留原目录；新包解压到空目录后按下方操作 | 没有 `.git` 不意味着没有补丁。平台包更新不会合并本地修改；先保存旧目录和外部脚本。 |
+| 有本地修复的平台包、机器不能访问发行源，或想锁定 0.8.0 | 保留原目录；新包解压到空目录后按下方操作 | 没有 `.git` 不意味着没有补丁。平台包更新不会合并本地修改；先保存旧目录和外部脚本。 |
 
-**手动换包时**，按[平台包下载与校验](UPGRADE.zh-CN.md#改用平台包升级linuxmacos)取得目标架构的 `envpilot-0.7.0-系统-架构.tar.gz` 和 `SHA256SUMS`。离线机器可在联网端下载，传入两份文件后在目标机重新校验。只完成该节的校验和解压，先不要执行全量 `apply`。以下路径对应文档中的解压目录。
+**手动换包时**，按[平台包下载与校验](UPGRADE.zh-CN.md#改用平台包升级linuxmacos)取得目标架构的 `envpilot-0.8.0-系统-架构.tar.gz` 和 `SHA256SUMS`。离线机器可在联网端下载，传入两份文件后在目标机重新校验。只完成该节的校验和解压，先不要执行全量 `apply`。以下路径对应文档中的解压目录。
 
 ```bash
-new_root="$HOME/.local/share/envpilot/releases/envpilot-0.7.0"
+new_root="$HOME/.local/share/envpilot/releases/envpilot-0.8.0"
 (
   set -eu
-  test "$(cat "$new_root/VERSION")" = 0.7.0
+  test "$(cat "$new_root/VERSION")" = 0.8.0
   test -x "$new_root/bin/envpilot-core"
   bash "$new_root/envpilot.sh" config migrate --preview --config "$cfg"
 )
@@ -145,6 +145,8 @@ envpilot updates status
 ## C：科研环境的 base
 
 **现象**：多次自动更新都显示旧版 `compatible`，实际版本不变。远端有人提交过修复，不等于本机正使用该分支。先核实实际入口，尤其不要把已有私有提交的分支强行快进到正式版。
+
+0.8.0 可先看 `envpilot updates history --component conda --scope current --json` 中的 `diagnostics`，区分首次预演与复验。若版本已读出但 `conda info` 很慢，查看 `envpilot updates status --json` 中的 `conda_probe`；完整检查通过后再考虑 `conda.probe_mode: light`。见[共享盘巡检与错误示例](CONDA-MAMBA.zh-CN.md)。
 
 在仍有科研任务依赖 base 时，可先将 `updates.policies.conda.auto_apply` 和 `updates.policies.mamba.auto_apply` 同时设为 `false`，保留 `updates.components` 中的两个名字。这样仍会检查，但不主动安装。双发行版并存时，将 `conda.prefix` 明确指向目标安装根目录，`conda.condarc_policy` 保持 `preserve`。以下例子按**已核实的**安装目录替换 `base`，不要根据当前项目的 `python` 路径猜测。
 

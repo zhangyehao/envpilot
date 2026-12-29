@@ -363,7 +363,7 @@ ep_update_conda()
         ep_core conda-preview -- condarc "$preview_config" || ep_die "Could not preview .condarc."
     fi
     local -a transaction=(conda-transaction -- "$component" "$conda_path" "$tool" "$preview_config")
-    plan="$(ep_core "${transaction[@]}")" || {
+    plan="$(ENVPILOT_HISTORY_ID="${EP_HISTORY_ID:-}" ep_core "${transaction[@]}")" || {
         status=$?
         case "$status" in
             77|82|83)
@@ -380,9 +380,12 @@ ep_update_conda()
         ep_report_event "$component" skipped "user declined update" "${plan%%:*}" "" "$tool"
         return 0
     }
-    after_version="$(ep_core "${transaction[@]}" "$plan")" || {
+    after_version="$(ENVPILOT_HISTORY_ID="${EP_HISTORY_ID:-}" ep_core "${transaction[@]}" "$plan")" || {
         status=$?
-        ep_report_event "$component" failed "base upgrade failed (code $status)" "${plan%%:*}" "$HOME/.condarc" "$tool"
+        case "$status" in
+            77|82|83) ep_report_event "$component" blocked "base change blocked (code $status)" "${plan%%:*}" "$HOME/.condarc" "$tool" ;;
+            *) ep_report_event "$component" failed "base upgrade failed (code $status)" "${plan%%:*}" "$HOME/.condarc" "$tool" ;;
+        esac
         return "$status"
     }
     if [ "$component" = conda ]; then

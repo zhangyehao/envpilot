@@ -49,6 +49,8 @@ Precedence is explicit arguments, declared environment overrides, YAML, then def
 | `mihomo.subscription_network` | Subscription download route: `auto` (default; direct, then proxy on failure), `direct` or `proxy`; override with `--network`. |
 | `conda.distribution` | `miniconda` or `anaconda`. |
 | `conda.prefix` | Optional existing Conda location. |
+| `conda.probe_mode` | `full` (default) verifies plugins on each check. `light` reuses a recent successful result for an unchanged base. |
+| `conda.full_probe_interval_days` | 1–365 days, default 7. In light mode, verify plugins again on the next check after expiry. |
 | `conda.condarc_policy` | `preserve` keeps the existing `.condarc` by default. `template` applies the template after a diff preview. [Compatibility checks](CONDA-MAMBA.md) |
 | `codex.remote` | Apply node-local Codex integration; false. |
 | `codex.home` | `~/.codex`. |

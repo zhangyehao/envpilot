@@ -95,7 +95,7 @@ ep_snapshot()
 ep_history_begin()
 {
     EP_HISTORY_ID="$(ep_core history-begin "$1")" || return 1
-    trap 'ep_history_finish "$?"' EXIT
+    trap 'ep_finish_on_exit "$?"' EXIT
 }
 
 ep_install_progress_done()
@@ -108,7 +108,6 @@ ep_install_progress_done()
 ep_history_finish()
 {
     local status="${1:-1}" id="${EP_HISTORY_ID:-}"
-    trap - EXIT
     EP_HISTORY_ID=""
     if [ -n "$id" ]; then
         ep_core history-finish "$id" "$status" || ep_warn "Could not finish update history: $id"
@@ -142,11 +141,24 @@ ep_apply_config()
     if [ "${ENVPILOT_SHELL_ENABLED:-1}" = 1 ]; then stages+=(apply-shell); fi
     if [ "${ENVPILOT_CODEX_ENABLED:-0}" = 1 ]; then stages+=(codex-enable); fi
     EP_INSTALL_OPERATION="$(ep_core install-progress -- start apply "asset=${EP_ASSET_PATH:-}" ${stages[@]+"${stages[@]}"})"
+    ep_init
+    ep_report_start apply configured
     for component in mihomo git python conda mamba codex github tmux; do
         case " ${ENVPILOT_COMPONENTS:-} " in *" $component "*) export EP_COMPONENT="$component"; run_install ;; esac
     done
-    if [ "${ENVPILOT_SHELL_ENABLED:-1}" = 1 ]; then run_apply_shell; ep_install_progress_done apply-shell; fi
-    if [ "${ENVPILOT_CODEX_ENABLED:-0}" = 1 ]; then run_codex_enable; ep_install_progress_done codex-enable; fi
+    if [ "${ENVPILOT_SHELL_ENABLED:-1}" = 1 ]; then
+        ep_report_pending apply-shell
+        run_apply_shell
+        ep_report_event apply-shell applied "Shell integration applied"
+        ep_install_progress_done apply-shell
+    fi
+    if [ "${ENVPILOT_CODEX_ENABLED:-0}" = 1 ]; then
+        ep_report_pending codex-enable
+        run_codex_enable
+        ep_report_event codex-enable applied "Codex service enabled"
+        ep_install_progress_done codex-enable
+    fi
+    ep_report_finish
 }
 
 run_codex_enable() { ep_init; ep_platform_detect; ep_codex_remote_enable; }

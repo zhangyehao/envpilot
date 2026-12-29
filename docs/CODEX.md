@@ -78,6 +78,8 @@ Scheduled Codex checks also detect upgrades made by an external installer. When 
 
 Refresh reads the default provider selected by `$CODEX_HOME/config.toml` and requests model IDs from its `base_url/models`. It also runs `codex debug models --bundled` and pages the selected app-server's `model/list` with hidden entries included. Each source records its own status and last successful observation. A failed check retains the last successful list. A repeat observation with the same results is silent. Status reads the saved observation for this host and Codex home. A provider may list an ID before the CLI offers matching metadata. The control socket column shows the actual service catalog when Desktop uses a different launch profile. Configure scheduled checks under `updates.models`. No model catalog override is created.
 
+Since 0.8.0, after an automatic upgrade or a scheduled runtime switch, a single models task owns the refresh. Failed checks still respect their retry schedule. A manual `envpilot update codex` also attempts a refresh after an upgrade. Both paths honor `updates.models.enabled` and the provider's `retry_at`: disabling checks prevents implicit refreshes, and a rate limit suppresses requests to that provider. The explicit `envpilot codex models refresh` command retries immediately, so wait for the limit to expire before running it.
+
 ### Manual access works but scheduled model checks fail
 
 Since 0.7.0, a provider selected by the default `profile` in `config.toml` takes precedence over the top-level `model_provider`. Run `envpilot codex models refresh`, then `envpilot codex models status --json` (`-Json` for the PowerShell entry point). Compare `checked_at` with each source's `status` and `last_success`. After a failure the IDs describe the last successful check. Repeated failures still return exit code 4 from `refresh`, even when silent.
@@ -97,6 +99,8 @@ An explicit `env_key` takes precedence. For `OPENAI_API_KEY`, `codex.api_key.fil
 ### Preserve a local proxy during server replacement
 
 On Linux, when `remote restart`, `repair`, `update` or `reconcile` replaces a running app-server, EnvPilot can reuse its HTTP and HTTPS proxy. This applies only to the configured Mihomo port on `127.0.0.1` with an empty or standard loopback bypass list. EnvPilot verifies the old process and the owner of the listening socket. Explicit proxy settings take priority, including an explicitly empty setting.
+
+Version 0.8.0 accepts repeated or reordered entries in the standard `localhost,127.0.0.1,::1` list from older shells. Custom bypass rules and conflicting proxy addresses or ports prevent inheritance. Set the required proxy explicitly in those cases. Selecting direct maintenance downloads does not revoke a running server's verified local proxy.
 
 A cold start has no old process to inspect. Provide the desired environment at startup after a reboot or a separate stop and start. Check the phone connection after a restart. A successful local socket handshake alone does not verify it.
 

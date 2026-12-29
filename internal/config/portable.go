@@ -35,10 +35,10 @@ func PortableConfig(path string) ([]byte, error) {
 		"version": nil, "language": nil,
 		"install": {"components", "release_source"},
 		"shell":   {"enabled", "conda", "prefer_managed", "history_sync", "legacy_aliases"},
-		"conda":   {"distribution", "condarc_policy"},
+		"conda":   {"distribution", "condarc_policy", "probe_mode", "full_probe_interval_days"},
 		"codex":   {"remote", "ready_timeout", "model_context_window", "model_auto_compact_token_limit"},
 		"mihomo":  {"group_order", "subscription_network", "socks"},
-		"updates": {"enabled", "interval_days", "auto_apply", "components", "envpilot", "window_start", "window_end", "timezone", "policies", "models", "subscription"},
+		"updates": {"enabled", "notify", "alert_after_windows", "interval_days", "auto_apply", "components", "envpilot", "window_start", "window_end", "timezone", "policies", "models", "subscription"},
 	}
 	dst := &yaml.Node{Kind: yaml.MappingNode}
 	for i := 0; i < len(all.Content); i += 2 {

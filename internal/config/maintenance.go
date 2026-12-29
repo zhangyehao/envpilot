@@ -178,6 +178,11 @@ func (u updateRunner) verify(requireSavedPolicy bool) error {
 }
 
 func (u updateRunner) run(c Config, root, path string, force bool) (UpdateState, error) {
+	if u.condaProbe != nil {
+		// Share info only within this wake. A reused runner must not reuse a
+		// process observation from a previous invocation.
+		u.condaProbe = newCondaProbe()
+	}
 	state, err := readUpdateState(path)
 	if err != nil {
 		return state, fmt.Errorf("E_UPDATE_STATE: %w", err)
@@ -227,7 +232,7 @@ func (u updateRunner) run(c Config, root, path string, force bool) (UpdateState,
 		state.Results = append(state.Results, r)
 	}
 	state.NextCheck = time.Time{}
-	didWork, failedThisRun := false, false
+	didWork, failedThisRun, codexChanged := false, false, false
 	for i, name := range names {
 		p := taskPolicy(c.Updates, name)
 		// The maintenance host owns shared installations. Each node owns its
@@ -235,6 +240,11 @@ func (u updateRunner) run(c Config, root, path string, force bool) (UpdateState,
 		p.AutoApply = p.AutoApply && (owner || name == "codex")
 		r := state.Results[i]
 		next := dueAt(r, p, now)
+		// Models follow Codex in scheduledNames. Let a replacement refresh
+		// them once, without overriding a failed provider's backoff.
+		if name == "models" && codexChanged && r.Status != "failed" && !now.Before(r.RetryAt) {
+			next = time.Time{}
+		}
 		checked := false
 		switch {
 		case name == "subscription" && !owner:
@@ -259,6 +269,9 @@ func (u updateRunner) run(c Config, root, path string, force bool) (UpdateState,
 				return state, err
 			}
 			r.LastAttempt = u.now().UTC()
+			if name == "codex" && r.Status == "updated" {
+				codexChanged = true
+			}
 			r.observeMaintenance(p, started, force)
 			failedThisRun = failedThisRun || r.Status == "failed"
 			if r.successfulObservation() {
@@ -354,7 +367,18 @@ func (u updateRunner) check(c Config, root, path string, r UpdateResult, p Updat
 	if name == "subscription" {
 		tool = "mihomo"
 	}
-	v, err := u.installed(c, root, tool)
+	probe := func(verify bool) (string, error) {
+		if u.condaProbe != nil && (name == "conda" || name == "mamba") {
+			v, info, err := u.condaProbe(c, name, r.CondaProbe, u.now(), verify || r.FailedInstall)
+			if verify && info != nil && r.CondaProbe != nil {
+				info.Diagnostics = append(r.CondaProbe.Diagnostics, info.Diagnostics...)
+			}
+			r.CondaProbe = info
+			return v, err
+		}
+		return u.installed(c, root, tool)
+	}
+	v, err := probe(false)
 	r.Installed = v
 	if err != nil {
 		return actionError(r, err, probeCode(err)), nil
@@ -399,7 +423,26 @@ func (u updateRunner) check(c Config, root, path string, r UpdateResult, p Updat
 	}
 	host, _ := os.Hostname()
 	owner := maintenanceOwner(c.Updates.MaintenanceHost, host)
+	started := time.Now()
 	latest, upstreamErr := u.latest(c, name)
+	if r.CondaProbe != nil {
+		d := CondaDiagnostic{Stage: "upstream", Reason: "ok", DurationMS: time.Since(started).Milliseconds(), TimeoutMS: metadataBudget.Milliseconds()}
+		if upstreamErr != nil {
+			d.Reason = "other"
+			var up *upstreamError
+			if errors.As(upstreamErr, &up) {
+				switch {
+				case strings.HasPrefix(up.Code, "E_UPDATE_HTTP_"):
+					d.Reason = "http"
+				case up.Code == "E_UPDATE_TIMEOUT":
+					d.Reason = "timeout"
+				default:
+					d.Reason = "network"
+				}
+			}
+		}
+		r.CondaProbe.Diagnostics = append(r.CondaProbe.Diagnostics, d)
+	}
 	newer := upstreamErr == nil && newerComponentVersion(name, latest, v)
 	if upstreamErr == nil {
 		r.Latest, r.LastUpstreamSuccess = latest, u.now().UTC()
@@ -477,7 +520,7 @@ func (u updateRunner) check(c Config, root, path string, r UpdateResult, p Updat
 			root = strings.TrimSpace(string(b))
 		}
 	}
-	actual, err := u.installed(c, root, name)
+	actual, err := probe(true)
 	if err != nil || !knownComponentVersion(name, actual) {
 		r.FailedInstall = true
 		r.Status, r.ErrorCode = "failed", "E_UPDATE_VERIFY"

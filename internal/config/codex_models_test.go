@@ -261,6 +261,72 @@ func TestModelProviderBearerGuardsAndExplicitKeyPriority(t *testing.T) {
 	}
 }
 
+func TestModelAfterUpdateHonorsDisabledScheduledAndLimitedChecks(t *testing.T) {
+	c := modelFixture(t)
+	const token = "selected-private-fixture"
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			t.Error("provider credential missing")
+		}
+		switch requests {
+		case 1:
+			w.Header().Set("Retry-After", "120")
+			w.WriteHeader(429)
+		case 2:
+			fmt.Fprint(w, `{"data":[{"id":"model-two"}]}`)
+		default:
+			fmt.Fprintf(w, `{"data":[{"id":"echo-%s"}]}`, token)
+		}
+	}))
+	defer srv.Close()
+	c.Codex.BaseURL = srv.URL
+	writeModelFixture(t, filepath.Join(c.Codex.Home, "config.toml"), fmt.Sprintf(
+		"model_provider='local'\n[model_providers.local]\nbase_url=%q\nexperimental_bearer_token=%q\n", srv.URL, token))
+	run := func(action string) error {
+		return CodexModelsCommand(c, filepath.Join(c.Codex.Home, "missing-cli"), []string{action}, "json")
+	}
+	t.Setenv("ENVPILOT_UPDATE_ORIGIN", "automatic")
+	if err := run("after-update"); err != nil || requests != 0 {
+		t.Fatal("an installer duplicated its scheduler's refresh", err)
+	}
+	t.Setenv("ENVPILOT_UPDATE_ORIGIN", "manual")
+	c.Updates.Models.Enabled = false
+	if err := run("after-update"); err != nil || requests != 0 {
+		t.Fatal("implicit refresh ignored disabled checks", err)
+	}
+	if err := run("refresh"); !errors.Is(err, ErrModelRefresh) || requests != 1 {
+		t.Fatal("explicit refresh should reach the local test server", err)
+	}
+	c.Updates.Models.Enabled = true
+	if err := run("after-update"); !errors.Is(err, ErrModelRefresh) || requests != 1 {
+		t.Fatal("rate-limited provider was retried during an update", err)
+	}
+	state, err := loadModelState(modelCachePath(c))
+	if err != nil || state.Provider.Status != "http_429" || state.Provider.RetryAt == "" {
+		t.Fatal("implicit refresh lost rate-limit evidence")
+	}
+	t.Setenv("ENVPILOT_UPDATE_ORIGIN", "automatic")
+	if err := run("refresh"); !errors.Is(err, ErrModelRefresh) || requests != 1 {
+		t.Fatal("scheduler ignored a manual check's rate limit", err)
+	}
+	t.Setenv("ENVPILOT_UPDATE_ORIGIN", "manual")
+	if err := run("refresh"); err != nil || requests != 2 {
+		t.Fatal("manual recovery failed", err)
+	}
+	if err := run("after-update"); !errors.Is(err, ErrModelRefresh) || requests != 3 {
+		t.Fatal("provider echoing a credential must fail", err)
+	}
+	state, err = loadModelState(modelCachePath(c))
+	if err != nil || state.Provider.Status != "invalid_model_id" || len(state.Provider.Models) != 1 || state.Provider.Models[0].ID != "model-two" {
+		t.Fatal("last valid model list was lost")
+	}
+	if b, err := os.ReadFile(modelCachePath(c)); err != nil || strings.Contains(string(b), token) {
+		t.Fatal("unsafe provider observation persisted")
+	}
+}
+
 func TestScheduledModelFailureIsSpecificAndRecoverable(t *testing.T) {
 	c := modelFixture(t)
 	writeModelFixture(t, c.Secrets.File, "OPENAI_API_KEY=private-key\n")

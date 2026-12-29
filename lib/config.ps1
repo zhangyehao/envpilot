@@ -135,10 +135,27 @@ function Apply-EnvpilotConfig {
     $steps = @($names | Where-Object { $_ })
     if ($Script:ResolvedConfig.ENVPILOT_SHELL_ENABLED -eq '1') { $steps += 'apply-shell' }
     Start-InstallProgress 'apply' $steps
-    foreach ($name in $names) { Install-One $name; Complete-InstallStage $name }
-    if ($Script:ResolvedConfig.ENVPILOT_SHELL_ENABLED -eq '1') { Apply-ShellProfile; Complete-InstallStage 'apply-shell' }
-    if ($Script:ResolvedConfig.ENVPILOT_CODEX_ENABLED -eq '1') { Write-Warn 'Codex node-local remote management requires the Unix entrypoint.' }
-    Save-Report 'apply' 'configured'
+    try {
+        foreach ($name in $names) {
+            $beforeCount = $Script:Events.Count
+            Install-One $name
+            Complete-InstallStage $name
+        }
+        if ($Script:ResolvedConfig.ENVPILOT_SHELL_ENABLED -eq '1') {
+            $name = 'apply-shell'
+            $beforeCount = $Script:Events.Count
+            Apply-ShellProfile
+            Add-ReportEvent $name 'applied' 'Shell integration applied'
+            Complete-InstallStage $name
+        }
+        if ($Script:ResolvedConfig.ENVPILOT_CODEX_ENABLED -eq '1') { Write-Warn 'Codex node-local remote management requires the Unix entrypoint.' }
+    } catch {
+        if ($Script:Events.Count -eq $beforeCount) { Add-ReportEvent $name 'failed' 'installer failed' }
+        throw
+    } finally {
+        try { Save-Report 'apply' 'configured' }
+        catch { Write-Warn 'Could not finish install report.' }
+    }
 }
 
 function Update-EnvpilotSelf {

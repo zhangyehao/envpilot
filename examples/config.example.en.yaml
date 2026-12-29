@@ -84,8 +84,13 @@ conda:
   distribution: miniconda
   # preserve keeps an existing .condarc; template applies the envpilot template after reporting differences.
   condarc_policy: preserve
-  # Existing Conda installation path; empty means automatic discovery.
+  # Pin an existing Conda installation without falling back to other distributions. Empty means discovery.
   prefix: ""
+  # full checks plugins each time. On slow storage, light can reuse a success for this host and config.
+  # First checks, base/package changes, previous plugin failures and installs still require full verification.
+  probe_mode: full
+  # In light mode, repeat the full check on the first probe after this many days (integer 1–365).
+  full_probe_interval_days: 7
 
 # Codex configuration, auth and sessions stay in the persistent home.
 codex:

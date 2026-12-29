@@ -15,7 +15,7 @@ import (
 	"github.com/zhangyehao/envpilot/internal/config"
 )
 
-var version = "0.7.0"
+var version = "0.8.0"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -192,6 +192,11 @@ func run(args []string) error {
 			if resolved, err := config.Load(path, overrides); err == nil {
 				config.RestoreCodexProxy(values, resolved.Config, previousProxyPort)
 			}
+		}
+		// A long-lived server and its terminals do not own the installer's
+		// lock, history event or automatic maintenance policy.
+		for _, k := range []string{"ENVPILOT_UPDATE_LOCK_HELD", "ENVPILOT_UPDATE_ORIGIN", "ENVPILOT_HISTORY_ID", "ENVPILOT_MAINTENANCE_ROUTE", "EP_CONFIG_APPLY", "EP_NON_INTERACTIVE"} {
+			delete(values, k)
 		}
 		environment := []string{}
 		for _, key := range config.SortedKeys(values) {

@@ -54,6 +54,12 @@ case "$old" in
     *) grep -Eq '^[[:space:]]+notify: +false([[:space:]]|$)' "$config" ;;
 esac
 grep -Fqx '# preserve this preference' "$config"
+case "$new" in
+    v0.[0-7].*) ;;
+    *)
+        grep -Eq '^[[:space:]]+probe_mode: +full([[:space:]]|$)' "$config"
+        grep -Eq '^[[:space:]]+full_probe_interval_days: +7([[:space:]]|$)' "$config" ;;
+esac
 grep -Eq 'interval_days: +7([[:space:]]|$)' "$config"
 grep -Eq "release_source: +$source([[:space:]]|$)" "$config"
 echo "Verified $source platform self-update $old -> $new"

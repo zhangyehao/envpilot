@@ -720,18 +720,26 @@ start_server_once()
 # maintenance with an empty environment. Remember only a canonical port.
 remember_server_proxy()
 {
-    local pid="$1" entry port="" http=0 https=0
+    local pid="$1" entry bypass port="" http=0 https=0
     [ -O "/proc/$pid" ] && [ -r "/proc/$pid/environ" ] && pid_owns_socket "$pid" || return 0
     while IFS= read -r -d '' entry; do
         case "$entry" in
-            http_proxy=*|HTTP_PROXY=*|https_proxy=*|HTTPS_PROXY=*)
-                [[ ${entry#*=} =~ ^http://127\.0\.0\.1:([1-9][0-9]{0,4})$ ]] || return 0
-                [ -z "$port" ] || [ "$port" = "${BASH_REMATCH[1]}" ] || return 0
-                port="${BASH_REMATCH[1]}"
+            http_proxy=*|HTTP_PROXY=*|https_proxy=*|HTTPS_PROXY=*|all_proxy=*|ALL_PROXY=*)
+                # Only the optional ALL_PROXY may be SOCKS. A conflicting
+                # address, port or credentials are never passed to the child.
+                [[ ${entry#*=} =~ ^(http|socks5h?)://127\.0\.0\.1:([1-9][0-9]{0,4})$ ]] || return 0
+                [ -z "$port" ] || [ "$port" = "${BASH_REMATCH[2]}" ] || return 0
+                port="${BASH_REMATCH[2]}"
+                case "$entry" in all_proxy=*|ALL_PROXY=*) continue ;; esac
+                [ "${BASH_REMATCH[1]}" = http ] || return 0
                 case "$entry" in http_proxy=*|HTTP_PROXY=*) http=1 ;; *) https=1 ;; esac ;;
             NO_PROXY=*|no_proxy=*)
-                # Do not silently drop custom bypass rules or copy their contents.
-                case "${entry#*=}" in ''|localhost,127.0.0.1,::1) ;; *) return 0 ;; esac ;;
+                # Both orders occur in EnvPilot shells. Accept repeats too,
+                # but never drop a site-specific bypass rule.
+                bypass="${entry#*=}"
+                [ -n "$bypass" ] || continue
+                [[ $bypass =~ ^(localhost|127\.0\.0\.1|::1)(,(localhost|127\.0\.0\.1|::1))*$ ]] || return 0
+                [[ ,$bypass, == *,localhost,* && ,$bypass, == *,127.0.0.1,* && ,$bypass, == *,::1,* ]] || return 0 ;;
         esac
     done 2>/dev/null < "/proc/$pid/environ" || return 0
     if [ "$http$https" = 11 ] && [ "$(process_identity "$pid")" = "$2" ]; then

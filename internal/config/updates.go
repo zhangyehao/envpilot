@@ -52,26 +52,27 @@ func LockedCommand(args []string) error {
 }
 
 type UpdateResult struct {
-	RetryAt             time.Time `json:"retry_at,omitempty"`
-	FailedSource        string    `json:"failed_source,omitempty"`
-	ConsecutiveFailures int       `json:"consecutive_failures,omitempty"`
-	FailedWindows       int       `json:"failed_windows"`
-	LastFailedWindow    string    `json:"last_failed_window,omitempty"`
-	FailureCode         string    `json:"failure_code,omitempty"`
-	FailedInstall       bool      `json:"failed_install,omitempty"`
-	AlertActive         bool      `json:"alert_active"`
-	LastRecovery        time.Time `json:"last_recovery,omitempty"`
-	LastUpstreamSuccess time.Time `json:"last_upstream_success"`
-	PendingSwitch       bool      `json:"pending_switch,omitempty"`
-	LastAttempt         time.Time `json:"last_attempt"`
-	LastSuccess         time.Time `json:"last_success"`
-	LastApplied         time.Time `json:"last_applied"`
-	NextCheck           time.Time `json:"next_check"`
-	Component           string    `json:"component"`
-	Installed           string    `json:"installed,omitempty"`
-	Latest              string    `json:"latest,omitempty"`
-	Status              string    `json:"status"`
-	ErrorCode           string    `json:"error_code,omitempty"`
+	CondaProbe          *CondaProbeResult `json:"conda_probe,omitempty"`
+	RetryAt             time.Time         `json:"retry_at,omitempty"`
+	FailedSource        string            `json:"failed_source,omitempty"`
+	ConsecutiveFailures int               `json:"consecutive_failures,omitempty"`
+	FailedWindows       int               `json:"failed_windows"`
+	LastFailedWindow    string            `json:"last_failed_window,omitempty"`
+	FailureCode         string            `json:"failure_code,omitempty"`
+	FailedInstall       bool              `json:"failed_install,omitempty"`
+	AlertActive         bool              `json:"alert_active"`
+	LastRecovery        time.Time         `json:"last_recovery,omitempty"`
+	LastUpstreamSuccess time.Time         `json:"last_upstream_success"`
+	PendingSwitch       bool              `json:"pending_switch,omitempty"`
+	LastAttempt         time.Time         `json:"last_attempt"`
+	LastSuccess         time.Time         `json:"last_success"`
+	LastApplied         time.Time         `json:"last_applied"`
+	NextCheck           time.Time         `json:"next_check"`
+	Component           string            `json:"component"`
+	Installed           string            `json:"installed,omitempty"`
+	Latest              string            `json:"latest,omitempty"`
+	Status              string            `json:"status"`
+	ErrorCode           string            `json:"error_code,omitempty"`
 }
 type UpdateState struct {
 	LastAttempt time.Time      `json:"last_attempt"`
@@ -136,6 +137,8 @@ func fetchUpdateJSON(endpoint string, dst any) error {
 	return json.Unmarshal(b, dst)
 }
 
+const metadataBudget = 20 * time.Second
+
 // Release metadata, checksums and packages share rate-limit and retry handling.
 // A short read must never be mistaken for a complete checksum file.
 func fetchReleaseBytes(endpoint string, limit int64, metadata bool) ([]byte, error) {
@@ -145,7 +148,7 @@ func fetchReleaseBytes(endpoint string, limit int64, metadata bool) ([]byte, err
 	}
 	timeout, budget := 90*time.Second, 180*time.Second
 	if metadata {
-		timeout, budget = 8*time.Second, 20*time.Second
+		timeout, budget = 8*time.Second, metadataBudget
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
@@ -266,6 +269,7 @@ func installedUpdate(c Config, root, component string) (string, error) {
 }
 
 type updateRunner struct {
+	condaProbe   func(Config, string, *CondaProbeResult, time.Time, bool) (string, *CondaProbeResult, error)
 	now          func() time.Time
 	latest       func(Config, string) (string, error)
 	installed    func(Config, string, string) (string, error)
@@ -275,7 +279,7 @@ type updateRunner struct {
 }
 
 func defaultUpdateRunner() updateRunner {
-	return updateRunner{now: time.Now, latest: latestUpdate, installed: installedUpdate, apply: applyUpdate, task: applyUpdate}
+	return updateRunner{now: time.Now, latest: latestUpdate, installed: installedUpdate, apply: applyUpdate, task: applyUpdate, condaProbe: newCondaProbe()}
 }
 func applyUpdate(c Config, root, path, component string) error {
 	command := []string{"update", component}

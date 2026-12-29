@@ -99,7 +99,7 @@ func TestCondaProbeEnvironmentAndCodes(t *testing.T) {
 func TestPortableExportExcludesSecretsPathsAndOverrides(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
-	raw := "version: 1\nlanguage: en\ninstall:\n  prefix: /old/install\n  components: [conda, codex]\ncodex:\n  home: /old/credentials\n  base_url: https://example.invalid/?token=secret\nupdates:\n  interval_days: 7\nenv:\n  NOTE: do-not-copy\n"
+	raw := "version: 1\nlanguage: en\ninstall:\n  prefix: /old/install\n  components: [conda, codex]\ncodex:\n  home: /old/credentials\n  base_url: https://example.invalid/?token=secret\nupdates:\n  notify: false\n  alert_after_windows: 5\n  interval_days: 7\nenv:\n  NOTE: do-not-copy\n"
 	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestPortableExportExcludesSecretsPathsAndOverrides(t *testing.T) {
 			t.Fatalf("exported %s", bad)
 		}
 	}
-	for _, good := range []string{"language: en", "interval_days: 7", "codex"} {
+	for _, good := range []string{"language: en", "interval_days: 7", "notify: false", "alert_after_windows: 5", "codex"} {
 		if !bytes.Contains(data, []byte(good)) {
 			t.Fatal(good)
 		}

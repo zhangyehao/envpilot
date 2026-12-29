@@ -69,6 +69,12 @@ Use `envpilot doctor` for actual scheduler registration, the last timer invocati
 
 New installs write the complete YAML. The 0.5.0 shell entrypoint used by older self-updaters fills missing defaults after taking a snapshot. Preview with `envpilot config migrate --preview`. See [host migration](HOSTS.md) for portable settings and protected references.
 
+## Investigating a 0.8.0 incident
+
+Separate `results[].conda_probe` (routine observation) from `last_conda_transactions` and per-event diagnostics in `updates history --scope current --json`. Do not infer a specific cause for older generic failures. Preserve alert settings and explicit prefixes. Never rely on a light probe alone for a base transaction. Verify failure report closure, exit codes, peer policy and redaction on both installer paths. After Codex replacement, check the actual remote client separately from the local handshake. Keep a provider token scoped to the selected, explicitly matched endpoint. A scheduled upgrade must not trigger a duplicate catalog refresh.
+
+The macOS job uses the Intel runner and cross-builds ARM64. Set `ENVPILOT_MACOS_RUNNER` in repository variables only to select another supported macOS image if the GitHub runner pool is unavailable. Keep the three platform gates.
+
 ## Field maintenance since 0.7.0
 
 Read the [field verification guide](FIELD-CHECKS.zh-CN.md) before retiring site workarounds. Check the registered command root, actual configuration path, user, scheduler and node. Preserve local commits, modified release trees, external jobs and `BASH_ENV` helpers. A clean checkout may still be ahead of a release. Use a fresh, verified platform package for diverged installations. Finish a previous updater's history event before migrating the YAML. Recheck `config validate`, `config migrate --preview` and the last real scheduler wake.

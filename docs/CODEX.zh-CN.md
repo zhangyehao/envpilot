@@ -34,6 +34,8 @@ envpilot codex models status --json
 
 供应商读取用户 `$CODEX_HOME/config.toml` 的 `model_provider`，若顶层 `profile` 指定的默认配置另选了供应商，则以该配置为准。供应商 ID 列表和 Codex 模型元数据由上游分别维护。刷新不会生成 `models-yanhuo.json` 或写入 `model_catalog_json`。使用 Desktop 启动参数、项目配置或临时 profile 时，实际服务结果以控制 socket 一栏为准。成功的供应商请求时间记录在 `provider.last_success`。定时频率由主配置的 `updates.models` 控制。
 
+从 0.8.0 起，自动升级 Codex 或自动切换节点服务后，由同一轮维护中的模型任务统一刷新，避免安装器再次请求。已失败的任务仍按失败重试时间执行。手动 `envpilot update codex` 成功升级后也会尝试刷新。两种情况都遵守 `updates.models.enabled` 和供应商的 `retry_at`：关闭后不隐式刷新，限流期间不重复请求该供应商。需要主动复核时可单独执行 `envpilot codex models refresh`；此命令会立即尝试，请等限流解除后再运行。
+
 ### 手动能用，定时模型检查却报错
 
 从 0.7.0 起，检查会区分缺少密钥、接口拒绝、内置目录读取错误和服务握手错误。先运行 `envpilot codex models refresh`，再运行 `envpilot codex models status --json`。对照 `checked_at`、各来源的 `status` 和 `last_success`；检查失败时列出的旧模型只能说明上次成功看到了什么。重复失败即使没有新输出，`refresh` 仍返回退出码 4。PowerShell 入口使用 `-Json`。
@@ -93,6 +95,8 @@ envpilot codex remote enable
 更新运行中的服务时，envpilot 先验证候选运行包，再分页读取已加载线程及执行状态。任务活跃、协议太旧或无法查明时，返回 75 并保留待切换版本。维护调度器会在允许的窗口重试。可手动运行 `envpilot codex remote reconcile` 重试已延后的切换。原先运行的健康版本切换失败时会尝试恢复并重新握手，更新命令仍报告失败。显式 `remote restart` 或 `repair` 可立即重启。Codex 当前的查询接口只报告检查时的活动，检查之后新提交的任务仍可能与切换同时发生。
 
 Linux 上执行 `remote restart`、`repair`、`update` 或 `reconcile` 并替换运行中的 app-server 时，EnvPilot 会尝试沿用原进程的 HTTP 和 HTTPS 代理。仅支持配置中指定的本机 Mihomo 端口、`127.0.0.1` 地址以及空白或标准回环绕行列表。EnvPilot 会核对旧进程和监听端口的归属，优先采用显式设置的代理变量，包括显式指定的空值。
+
+0.8.0 支持旧版 Shell 生成的不同顺序或重复的 `localhost,127.0.0.1,::1`。若原进程使用其他绕行规则、代理地址或端口冲突，EnvPilot 不迁移这些设置；请在启动环境中明确提供所需代理。维护下载的直连策略不会主动撤销正在运行的服务已验证的本机代理。
 
 整机重启或先停止再启动时没有旧进程可供读取，需要在启动环境中设置代理。重启后请另行核对手机的远控连接。仅凭本机控制套接字握手成功，无法确认手机能连接。
 
