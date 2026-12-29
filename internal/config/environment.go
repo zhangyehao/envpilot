@@ -2,14 +2,47 @@ package config
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// RestoreCodexProxy carries a known EnvPilot proxy across a server replacement.
+// Explicit settings (including an empty proxy) and changed ports win. Verify
+// the proxy listener itself; an authenticated controller alone is insufficient.
+func RestoreCodexProxy(env map[string]string, c Config, previousPort string) {
+	if previousPort != strconv.Itoa(c.Mihomo.ProxyPort) {
+		return
+	}
+	for _, k := range []string{"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"} {
+		if _, set := env[k]; set {
+			return
+		}
+	}
+	expected, err := mihomoManagedExecutable(c)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if verifyMihomoListenerOwner(ctx, c.Mihomo.ProxyPort, expected, filepath.Dir(expected)) != nil {
+		return
+	}
+	for _, k := range []string{"http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY"} {
+		env[k] = "http://127.0.0.1:" + previousPort
+	}
+	if _, lower := env["no_proxy"]; !lower {
+		if _, upper := env["NO_PROXY"]; !upper {
+			env["no_proxy"], env["NO_PROXY"] = "localhost,127.0.0.1,::1", "localhost,127.0.0.1,::1"
+		}
+	}
+}
 
 // ReadEnvironment accepts assignment-only files. No shell syntax is evaluated.
 func ReadEnvironment(path string) (map[string]string, error) {

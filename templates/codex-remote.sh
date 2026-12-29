@@ -683,6 +683,9 @@ start_server_once()
         rm -f "$SOCKET"
     fi
     load_codex_environment
+    if [ -n "${previous_proxy_port:-}" ]; then
+        __envpilot_exec_args+=(--inherit-mihomo-port "$previous_proxy_port" --config "${ENVPILOT_CONFIG_FILE:-}")
+    fi
     log "Starting Codex app-server from the verified runtime."
     if native_daemon && [ "$(resolve_link "$CODEX_HOME_DIR/packages/standalone/current/codex" 2>/dev/null || true)" = "$(resolve_link "$(local_bin)")" ]; then
         if ! CODEX_HOME="$CODEX_HOME_DIR" run_bounded "$READY_TIMEOUT" "${__envpilot_exec_args[@]}" -- app-server daemon start 9>&- >>"$SERVER_LOG" 2>&1; then
@@ -713,6 +716,29 @@ start_server_once()
     return 1
 }
 
+# The old server may have been started by a login shell but replaced by
+# maintenance with an empty environment. Remember only a canonical port.
+remember_server_proxy()
+{
+    local pid="$1" entry port="" http=0 https=0
+    [ -O "/proc/$pid" ] && [ -r "/proc/$pid/environ" ] && pid_owns_socket "$pid" || return 0
+    while IFS= read -r -d '' entry; do
+        case "$entry" in
+            http_proxy=*|HTTP_PROXY=*|https_proxy=*|HTTPS_PROXY=*)
+                [[ ${entry#*=} =~ ^http://127\.0\.0\.1:([1-9][0-9]{0,4})$ ]] || return 0
+                [ -z "$port" ] || [ "$port" = "${BASH_REMATCH[1]}" ] || return 0
+                port="${BASH_REMATCH[1]}"
+                case "$entry" in http_proxy=*|HTTP_PROXY=*) http=1 ;; *) https=1 ;; esac ;;
+            NO_PROXY=*|no_proxy=*)
+                # Do not silently drop custom bypass rules or copy their contents.
+                case "${entry#*=}" in ''|localhost,127.0.0.1,::1) ;; *) return 0 ;; esac ;;
+        esac
+    done 2>/dev/null < "/proc/$pid/environ" || return 0
+    if [ "$http$https" = 11 ] && [ "$(process_identity "$pid")" = "$2" ]; then
+        previous_proxy_port="$port"
+    fi
+}
+
 stop_server()
 {
     local allow_replacement="${1:-0}" pid identity i=0 state=0 replacement
@@ -727,6 +753,9 @@ stop_server()
         return 0
     fi
     identity="$(process_identity "$pid")"
+    if [ "$allow_replacement" = 1 ] && [ "$pid" = "${old_pid:-}" ] && [ -n "$identity" ]; then
+        remember_server_proxy "$pid" "$identity"
+    fi
     # A Desktop client can submit a turn during the candidate's integrity
     # check. Recheck this exact socket immediately before requesting a stop.
     if [ "${guard_idle:-0}" = 1 ]; then
@@ -795,6 +824,7 @@ clean_unused_generations()
 
 server_operation()
 {
+    local previous_proxy_port=""
     local operation="$1" old_pid new_pid status=0 stage_mode=0 guard_idle=0 started_pid="" started_identity=""
     ensure_control_dir
     acquire_server_start_lock
